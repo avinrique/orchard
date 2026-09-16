@@ -1,0 +1,12 @@
+{
+  "name": "dev-env",
+  "version": "2.0.0",
+  "description": "Dev environment manager — CLI, TUI, and MCP server for macOS",
+  "scripts": {
+    "setup": "zsh setup.sh",
+    "mcp": "node mcp-server/index.js"
+  },
+  "keywords": ["dev-tools", "cli", "mcp", "macos", "docker", "ollama"],
+  "author": "Abhinav Gupta (https://github.com/avinrique)",
+  "license": "MIT"
+}

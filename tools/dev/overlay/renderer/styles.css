@@ -1,0 +1,286 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  color: #e9eaee;
+  user-select: none;
+  -webkit-user-select: none;
+  overflow: hidden;
+}
+
+/* ---------- glass card -------------------------------------------------- */
+
+.card {
+  width: 100%;
+  height: 100%;
+  background: rgba(18, 18, 24, 0.78);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* ---------- title bar (drag handle) ------------------------------------- */
+
+.title-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  -webkit-app-region: drag;
+}
+
+.brand { display: flex; align-items: center; gap: 8px; }
+.brand-text {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: #f5f6fa;
+}
+.brand-dot {
+  width: 8px; height: 8px;
+  background: linear-gradient(135deg, #6b8aed, #8ba4f0);
+  border-radius: 50%;
+  box-shadow: 0 0 6px rgba(107, 138, 237, 0.55);
+}
+
+.hint {
+  flex: 1;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.42);
+  letter-spacing: 0.2px;
+}
+
+.btn-close {
+  -webkit-app-region: no-drag;
+  width: 20px; height: 20px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.7);
+  border: none;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.btn-close:hover { background: rgba(239, 68, 68, 0.25); color: #fff; }
+
+/* ---------- body / panels ----------------------------------------------- */
+
+.card-body {
+  flex: 1;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.panel {
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.panel-title {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 1.4px;
+  color: rgba(255, 255, 255, 0.42);
+  margin-bottom: 8px;
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rows.sys {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.72);
+  line-height: 1.5;
+}
+
+/* row */
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.row:hover { background: rgba(255, 255, 255, 0.05); }
+
+.row .dot {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.row .dot.on  { background: #58d178; box-shadow: 0 0 6px rgba(88, 209, 120, 0.55); }
+.row .dot.off { background: #ef5a5a; }
+.row .name { flex: 1; }
+.row .num {
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.4);
+}
+.row .port {
+  color: #8ba4f0;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.row .pid {
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.45);
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+.row .pid:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+
+.empty {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.35);
+  padding: 2px 6px;
+  font-style: italic;
+}
+
+.sys-row { display: flex; gap: 8px; }
+.sys-row .k {
+  width: 36px;
+  color: rgba(255, 255, 255, 0.4);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  padding-top: 1px;
+}
+.sys-row .v { flex: 1; font-size: 11px; }
+
+/* ---------- console (command palette) ------------------------------------ */
+
+.console-panel { display: flex; flex-direction: column; }
+
+.console-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.console-hint {
+  font-size: 9px;
+  font-weight: 400;
+  letter-spacing: 0.4px;
+  text-transform: none;
+  color: rgba(255, 255, 255, 0.32);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.console-output {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.85);
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  border-radius: 7px;
+  padding: 8px 10px;
+  height: 180px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin-bottom: 8px;
+}
+.console-output:empty::before {
+  content: "output appears here";
+  color: rgba(255, 255, 255, 0.25);
+  font-style: italic;
+}
+
+.c-cmd  { color: #8ba4f0; margin-top: 6px; }
+.c-cmd:first-child { margin-top: 0; }
+.c-out  { color: rgba(255, 255, 255, 0.85); }
+.c-err  { color: #ef8a8a; }
+.c-dim  { color: rgba(255, 255, 255, 0.35); font-style: italic; }
+
+.console-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 7px;
+  padding: 5px 9px;
+}
+.console-input-wrap:focus-within { border-color: rgba(139, 164, 240, 0.45); }
+
+.console-prompt {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11px;
+  color: #8ba4f0;
+  user-select: none;
+}
+
+.console-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11.5px;
+  color: #f5f6fa;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-app-region: no-drag;
+}
+.console-input::placeholder { color: rgba(255, 255, 255, 0.28); }
+.console-input:disabled { opacity: 0.5; }
+
+/* ---------- footer ------------------------------------------------------- */
+
+.footer {
+  display: flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+#status { flex: 1; }
+
+.btn-tiny {
+  -webkit-app-region: no-drag;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  border: none;
+  cursor: pointer;
+  font-size: 14px;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.btn-tiny:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+
+/* ghost mode visual cue */
+
+body.ghost .card {
+  border-color: rgba(255, 255, 255, 0.18);
+}

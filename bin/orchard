@@ -1,0 +1,75 @@
+#!/bin/sh
+# orchard — one entry point for the toolkit.
+#   orchard                 list tools and whether they're installed
+#   orchard <tool> [args]   run a tool (orchard mem relief, orchard disk junk)
+#   orchard doctor          check dependencies
+#   orchard update          git pull + refresh installs
+set -e
+self="$0"
+while [ -L "$self" ]; do
+  link="$(readlink "$self")"
+  case "$link" in /*) self="$link" ;; *) self="$(dirname "$self")/$link" ;; esac
+done
+ROOT="$(cd "$(dirname "$self")/.." && pwd)"
+
+if [ -t 1 ]; then
+  B="$(printf '\033[1m')"; G="$(printf '\033[32m')"; Y="$(printf '\033[33m')"
+  D="$(printf '\033[90m')"; N="$(printf '\033[0m')"
+else
+  B=""; G=""; Y=""; D=""; N=""
+fi
+
+TOOLS="dev:dev environment — services, ports, projects, system (+ MCP server)
+memscope:why the Mac is slow — RAM pressure, what to close
+diskscope:where the disk went — node_modules, caches, cleanup
+mdv:GitHub-style Markdown viewer (window, browser or terminal)
+ss:sort screenshots with a local vision model
+tts:offline text-to-speech (Kokoro)
+stt:offline speech-to-text (faster-whisper)
+speak:type lines, hear them (macOS say)
+term:local terminal agent on Ollama"
+
+list() {
+  printf "\n  ${B}orchard${N} ${D}· mac dev toolkit · %s${N}\n\n" "$ROOT"
+  echo "$TOOLS" | while IFS=: read -r name desc; do
+    if command -v "$name" >/dev/null 2>&1; then mark="${G}●${N}"; else mark="${D}○${N}"; fi
+    printf "   %s %-10s ${D}%s${N}\n" "$mark" "$name" "$desc"
+  done
+  printf "\n  ${D}orchard <tool> …   orchard doctor   orchard update   %s/install.sh [tool]${N}\n\n" "$ROOT"
+}
+
+doctor() {
+  printf "\n  ${B}orchard doctor${N}\n\n"
+  for dep in zsh python3 node npm ollama docker uv brew git; do
+    if command -v "$dep" >/dev/null 2>&1; then
+      printf "   ${G}✓${N} %-8s ${D}%s${N}\n" "$dep" "$(command -v "$dep")"
+    else
+      printf "   ${Y}○${N} %-8s ${D}not found${N}\n" "$dep"
+    fi
+  done
+  echo
+  for venv in mdv ss-agent voice; do
+    if [ -x "$ROOT/tools/$venv/.venv/bin/python" ]; then
+      printf "   ${G}✓${N} %-8s ${D}venv ready${N}\n" "$venv"
+    else
+      printf "   ${Y}○${N} %-8s ${D}not set up — ./install.sh %s${N}\n" "$venv" "$venv"
+    fi
+  done
+  echo
+}
+
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  ""|list|-h|--help|help) list ;;
+  doctor)   doctor ;;
+  update)   git -C "$ROOT" pull --ff-only && exec "$ROOT/install.sh" ;;
+  install)  exec "$ROOT/install.sh" "$@" ;;
+  mem|memory|memscope) exec "$ROOT/tools/memscope/memscope.py" "$@" ;;
+  disk|diskscope)      exec "$ROOT/tools/diskscope/diskscope.py" "$@" ;;
+  dev)      exec "$ROOT/tools/dev/dev.sh" "$@" ;;
+  speak)    exec "$ROOT/tools/voice/speak" "$@" ;;
+  mdv|ss|tts|stt) exec "$ROOT/bin/$cmd" "$@" ;;
+  term)     exec term "$@" ;;
+  *) printf "orchard: unknown command '%s'\n" "$cmd" >&2; list; exit 2 ;;
+esac

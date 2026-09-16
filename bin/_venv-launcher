@@ -1,0 +1,26 @@
+#!/bin/sh
+# Shared launcher for orchard tools that live in their own virtualenv.
+# bin/<tool> is a symlink to this file; the tool name comes from $0.
+set -e
+self="$0"
+while [ -L "$self" ]; do
+  link="$(readlink "$self")"
+  case "$link" in /*) self="$link" ;; *) self="$(dirname "$self")/$link" ;; esac
+done
+ROOT="$(cd "$(dirname "$self")/.." && pwd)"
+name="$(basename "$0")"
+
+case "$name" in
+  mdv) dir=mdv;      entry="mdv.py" ;;
+  ss)  dir=ss-agent; entry="main.py" ;;
+  tts) dir=voice;    entry="tts" ;;
+  stt) dir=voice;    entry="stt" ;;
+  *) echo "orchard: unknown tool '$name'" >&2; exit 2 ;;
+esac
+
+py="$ROOT/tools/$dir/.venv/bin/python"
+if [ ! -x "$py" ]; then
+  echo "orchard: $name isn't set up yet — run: $ROOT/install.sh $dir" >&2
+  exit 1
+fi
+exec "$py" "$ROOT/tools/$dir/$entry" "$@"

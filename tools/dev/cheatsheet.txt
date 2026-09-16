@@ -1,0 +1,62 @@
+══════════════════════════════════════════════════════════
+  dev — Dev Environment Manager   (cheat sheet)
+  Full TUI: just run `dev`      All commands: `dev help`
+══════════════════════════════════════════════════════════
+
+  SERVICES                    (docker · ollama · mongodb · n8n)
+  ────────────────────────────────────────────────
+  dev                         See what's running (TUI)
+  dev status                  On/off summary
+  dev start <name|all>        Start a service (deps first)
+  dev stop  <name|all>        Stop a service
+  dev restart <name>          Stop + start
+  dev toggle <name>           Start if stopped, stop if running
+  dev logs <name> [-f]        View logs (-f to follow)
+
+  PORTS
+  ────────────────────────────────────────────────
+  dev port                    Smart map (which project owns each port)
+  dev port check <port>       Free? who's using it?
+  dev port free [base]        Next free port from base (default 3000)
+  dev port register <n> <p>   Map a project name to a port
+  dev port unregister <n>     Remove a mapping
+  (TUI Ports view: Enter to kill a listener, q to quit)
+
+  PROJECTS
+  ────────────────────────────────────────────────
+  dev open <name>             cd into a project (fuzzy match)
+  dev run <name>              Run its entry point (.devrun/pkg/py)
+  dev dirty                   Repos with uncommitted work
+  dev size [name]             Rank by disk usage / breakdown
+  dev update-all              git pull all repos
+  dev clone <url> [category]  Clone into the projects dir
+  dev init <tmpl> <name>      Scaffold (next/fastapi/express/flutter/python)
+
+  SYSTEM & MONITORING
+  ────────────────────────────────────────────────
+  dev system [live]           CPU/RAM/disk (live = 2s refresh)
+  dev top                     Live process monitor
+  dev disk                    Disk usage dashboard
+  dev ip                      Network info (local/public/WiFi/Tailscale)
+  dev docker stats            Container CPU/memory
+
+  ENVIRONMENT & LOOKUP
+  ────────────────────────────────────────────────
+  dev env [python <ver>]      Show / switch language versions (pyenv)
+  dev search <query>          Search installed tools/packages
+  dev models                  List Ollama models
+  dev info                    Full JSON env snapshot (humans)
+  dev context                 Compact JSON snapshot (AI agents)
+
+  MAINTENANCE
+  ────────────────────────────────────────────────
+  dev doctor                  Health-check all tools
+  dev backup                  Snapshot packages & versions
+  dev clean [-f]              Preview cleanup (-f to actually clean)
+  dev serve [port]            Instant HTTP server (default :8080)
+  dev deploy [prod]           Vercel deploy (preview/prod)
+
+  ────────────────────────────────────────────────
+  Tip: everything is in the TUI — just run `dev`.
+  Interfaces: CLI (here) · TUI (`dev`) · MCP (35 tools for agents)
+══════════════════════════════════════════════════════════

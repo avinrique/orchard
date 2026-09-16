@@ -1,0 +1,37 @@
+{
+  "projects_dir": "~/projects",
+  "tools_dir": "~/tools",
+  "cloud_dir": "~/cloud",
+  "devtools_path": "~/dev-setup/devtools.json",
+  "services": [
+    {
+      "name": "docker",
+      "type": "desktop",
+      "app": "Docker",
+      "check": "pgrep -x com.docker.backend"
+    },
+    {
+      "name": "ollama",
+      "type": "process",
+      "port": "11434",
+      "check": "pgrep -x ollama",
+      "start_cmd": "ollama serve",
+      "log": "~/.ollama/logs/server.log"
+    },
+    {
+      "name": "mongodb",
+      "type": "docker",
+      "container": "mongodb",
+      "port": "27017",
+      "depends": "docker",
+      "shell": "mongosh"
+    },
+    {
+      "name": "n8n",
+      "type": "docker",
+      "container": "n8n",
+      "port": "5678",
+      "depends": "docker"
+    }
+  ]
+}

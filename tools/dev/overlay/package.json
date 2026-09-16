@@ -1,0 +1,13 @@
+{
+  "name": "dev-env-overlay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Glass HUD overlay for the dev CLI",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^32.0.0"
+  }
+}

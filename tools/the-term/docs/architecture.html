@@ -1,0 +1,327 @@
+<title>the_term — architecture & turn flow</title>
+<style>
+  :root{
+    --bg:#14161f; --bg-grid:rgba(255,255,255,.03);
+    --panel:#1b1e29; --panel-2:#20242f; --edge:#2c3140;
+    --ink:#e7e8ee; --ink-soft:#a2a7b8; --ink-faint:#6d7386;
+    --amber:#e8a24a; --amber-soft:rgba(232,162,74,.16);
+    --teal:#54b6a9; --teal-soft:rgba(84,182,169,.14);
+    --violet:#8f8cf0;
+    --good:#5bb37e; --warn:#d9963a; --crit:#d76257;
+    --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+    --r:12px; --shadow:0 1px 0 rgba(255,255,255,.03),0 8px 24px rgba(0,0,0,.35);
+  }
+  @media (prefers-color-scheme:light){
+    :root{
+      --bg:#f3f1ea; --bg-grid:rgba(20,22,31,.04);
+      --panel:#fbfaf6; --panel-2:#f6f4ec; --edge:#e0dccf;
+      --ink:#20222c; --ink-soft:#565b6b; --ink-faint:#8a8f9d;
+      --amber:#b9761b; --amber-soft:rgba(185,118,27,.12);
+      --teal:#2f8175; --teal-soft:rgba(47,129,117,.12);
+      --violet:#5b57c9;
+      --good:#3f9160; --warn:#b57620; --crit:#bd4a40;
+      --shadow:0 1px 0 rgba(255,255,255,.6),0 10px 24px rgba(20,22,31,.10);
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#14161f; --bg-grid:rgba(255,255,255,.03);
+    --panel:#1b1e29; --panel-2:#20242f; --edge:#2c3140;
+    --ink:#e7e8ee; --ink-soft:#a2a7b8; --ink-faint:#6d7386;
+    --amber:#e8a24a; --amber-soft:rgba(232,162,74,.16);
+    --teal:#54b6a9; --teal-soft:rgba(84,182,169,.14); --violet:#8f8cf0;
+    --good:#5bb37e; --warn:#d9963a; --crit:#d76257;
+    --shadow:0 1px 0 rgba(255,255,255,.03),0 8px 24px rgba(0,0,0,.35);
+  }
+  :root[data-theme="light"]{
+    --bg:#f3f1ea; --bg-grid:rgba(20,22,31,.04);
+    --panel:#fbfaf6; --panel-2:#f6f4ec; --edge:#e0dccf;
+    --ink:#20222c; --ink-soft:#565b6b; --ink-faint:#8a8f9d;
+    --amber:#b9761b; --amber-soft:rgba(185,118,27,.12);
+    --teal:#2f8175; --teal-soft:rgba(47,129,117,.12); --violet:#5b57c9;
+    --good:#3f9160; --warn:#b57620; --crit:#bd4a40;
+    --shadow:0 1px 0 rgba(255,255,255,.6),0 10px 24px rgba(20,22,31,.10);
+  }
+
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:
+      linear-gradient(var(--bg-grid) 1px,transparent 1px) 0 0/26px 26px,
+      linear-gradient(90deg,var(--bg-grid) 1px,transparent 1px) 0 0/26px 26px,
+      var(--bg);
+    color:var(--ink); font-family:var(--sans);
+    line-height:1.5; -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1000px; margin:0 auto; padding:34px 22px 72px}
+  .mono{font-family:var(--mono)}
+
+  /* ---- header ---- */
+  header{display:flex; align-items:flex-end; justify-content:space-between; gap:18px; flex-wrap:wrap; margin-bottom:10px}
+  .brand{font-family:var(--mono); font-size:clamp(26px,4.4vw,40px); font-weight:600; letter-spacing:-.5px; display:flex; align-items:center; gap:.15em}
+  .brand .dollar{color:var(--amber)}
+  .cursor{display:inline-block; width:.56em; height:1.05em; background:var(--amber); translate:0 .12em; animation:blink 1.1s steps(1) infinite; border-radius:2px}
+  @keyframes blink{50%{opacity:0}}
+  @media (prefers-reduced-motion:reduce){.cursor{animation:none}}
+  .tagline{color:var(--ink-soft); font-size:14.5px; max-width:52ch; margin:6px 0 0}
+  .toggle{font-family:var(--mono); font-size:12px; color:var(--ink-soft); background:var(--panel); border:1px solid var(--edge); border-radius:99px; padding:7px 13px; cursor:pointer}
+  .toggle:hover{color:var(--ink); border-color:var(--amber)}
+  .toggle:focus-visible{outline:2px solid var(--amber); outline-offset:2px}
+
+  .rule{height:1px; background:linear-gradient(90deg,var(--edge),transparent); margin:20px 0 26px}
+  .eyebrow{font-family:var(--mono); font-size:11.5px; letter-spacing:.16em; text-transform:uppercase; color:var(--ink-faint); margin:0 0 14px}
+
+  /* ---- component map ---- */
+  .map{display:flex; flex-direction:column; align-items:center; gap:0}
+  .band{width:100%; background:var(--panel); border:1px solid var(--edge); border-radius:var(--r); box-shadow:var(--shadow); padding:13px 15px; display:grid; grid-template-columns:118px 1fr; gap:14px; align-items:center}
+  .band .lyr{font-family:var(--mono); font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--ink-faint); border-right:1px solid var(--edge); padding-right:12px}
+  .chips{display:flex; flex-wrap:wrap; gap:7px}
+  .chip{font-family:var(--mono); font-size:12.5px; padding:5px 10px; border-radius:8px; background:var(--panel-2); border:1px solid var(--edge); color:var(--ink); white-space:nowrap}
+  .chip small{color:var(--ink-faint); font-size:11px}
+  .chip.lead{border-color:var(--amber); background:var(--amber-soft); color:var(--ink); font-weight:600}
+  .chip.data{border-color:color-mix(in srgb,var(--teal) 55%,var(--edge)); background:var(--teal-soft)}
+  .chip.model{border-color:color-mix(in srgb,var(--violet) 50%,var(--edge))}
+  .link{width:2px; height:22px; background:linear-gradient(var(--amber),color-mix(in srgb,var(--amber) 30%,transparent)); position:relative}
+  .link::after{content:""; position:absolute; left:50%; bottom:-1px; translate:-50% 0; border:5px solid transparent; border-top-color:var(--amber)}
+  .link.two::before{content:""; position:absolute; left:50%; top:0; translate:-50% 0; width:170px; max-width:60vw; height:2px; background:color-mix(in srgb,var(--teal) 55%,transparent)}
+
+  /* ---- turn flow spine ---- */
+  .flow{position:relative; display:flex; flex-direction:column; gap:11px; margin-left:6px; padding-left:30px}
+  .flow::before{content:""; position:absolute; left:13px; top:12px; bottom:12px; width:2px; background:linear-gradient(var(--amber),color-mix(in srgb,var(--amber) 40%,var(--teal)))}
+  .step{position:relative; display:grid; grid-template-columns:1fr auto; gap:10px 14px; align-items:center; background:var(--panel); border:1px solid var(--edge); border-radius:10px; padding:11px 14px; box-shadow:var(--shadow)}
+  .step::before{content:attr(data-n); position:absolute; left:-30px; top:50%; translate:0 -50%; width:26px; height:26px; border-radius:99px; background:var(--bg); border:2px solid var(--amber); color:var(--amber); font-family:var(--mono); font-size:12px; font-weight:600; display:grid; place-items:center; font-variant-numeric:tabular-nums}
+  .step h4{margin:0; font-family:var(--mono); font-size:14px; font-weight:600}
+  .step p{margin:2px 0 0; color:var(--ink-soft); font-size:13px; max-width:60ch}
+  .touch{display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end; max-width:210px}
+  .tag{font-family:var(--mono); font-size:10.5px; padding:3px 7px; border-radius:6px; border:1px solid var(--edge); color:var(--ink-soft); white-space:nowrap}
+  .tag.d{border-color:color-mix(in srgb,var(--teal) 50%,var(--edge)); color:var(--teal)}
+  .tag.m{border-color:color-mix(in srgb,var(--violet) 45%,var(--edge)); color:var(--violet)}
+  .tag.a{border-color:color-mix(in srgb,var(--amber) 55%,var(--edge)); color:var(--amber)}
+
+  /* ---- two-up panels ---- */
+  .grid2{display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:14px}
+  .card{background:var(--panel); border:1px solid var(--edge); border-radius:var(--r); box-shadow:var(--shadow); padding:16px 17px}
+  .card h3{margin:0 0 3px; font-size:15px; font-family:var(--mono); letter-spacing:-.2px}
+  .card .sub{margin:0 0 13px; color:var(--ink-faint); font-size:12.5px}
+  .store{display:grid; grid-template-columns:auto 1fr; gap:4px 11px; align-items:baseline; padding:9px 0; border-top:1px dashed var(--edge)}
+  .store:first-of-type{border-top:0}
+  .store .k{font-family:var(--mono); font-size:12.5px; color:var(--teal); white-space:nowrap}
+  .store .v{font-size:12.5px; color:var(--ink-soft)}
+  .store .w{grid-column:2; font-family:var(--mono); font-size:11px; color:var(--ink-faint)}
+
+  .tier{display:grid; grid-template-columns:auto 1fr; gap:3px 12px; align-items:baseline; padding:10px 0; border-top:1px dashed var(--edge)}
+  .tier:first-of-type{border-top:0}
+  .dot{width:11px; height:11px; border-radius:3px; translate:0 1px}
+  .dot.g{background:var(--good)} .dot.w{background:var(--warn)} .dot.c{background:var(--crit)}
+  .tier .lab{font-family:var(--mono); font-size:13px; font-weight:600}
+  .tier .ex{grid-column:2; font-family:var(--mono); font-size:11.5px; color:var(--ink-faint); margin-top:1px}
+  .tier .beh{font-size:12px; color:var(--ink-soft)}
+
+  .legend{display:flex; gap:16px; flex-wrap:wrap; margin:0 0 16px}
+  .legend span{display:inline-flex; align-items:center; gap:7px; font-family:var(--mono); font-size:11.5px; color:var(--ink-soft)}
+  .swatch{width:13px; height:13px; border-radius:4px; border:1px solid var(--edge)}
+  .sw-a{background:var(--amber-soft); border-color:var(--amber)}
+  .sw-d{background:var(--teal-soft); border-color:color-mix(in srgb,var(--teal) 55%,var(--edge))}
+  .sw-m{border-color:color-mix(in srgb,var(--violet) 50%,var(--edge))}
+
+  .foot{margin-top:30px; color:var(--ink-faint); font-size:12px; font-family:var(--mono); text-align:center}
+  @media (max-width:640px){
+    .band{grid-template-columns:1fr; gap:8px}
+    .band .lyr{border-right:0; border-bottom:1px solid var(--edge); padding:0 0 8px}
+    .step{grid-template-columns:1fr}
+    .touch{justify-content:flex-start; max-width:none}
+    .grid2{grid-template-columns:1fr}
+    .link.two::before{display:none}
+  }
+</style>
+
+<div class="wrap">
+  <header>
+    <div>
+      <div class="brand"><span class="dollar">$</span>the_term<span class="cursor"></span></div>
+      <p class="tagline">A local terminal agent on Ollama — it chats, runs commands from natural
+      language, remembers, and learns. This is how a request travels through it.</p>
+    </div>
+    <button class="toggle mono" id="tg" aria-label="Toggle light and dark theme">◐ theme</button>
+  </header>
+
+  <div class="rule"></div>
+
+  <!-- ============ COMPONENT MAP ============ -->
+  <p class="eyebrow">System map — five layers, one data path</p>
+  <div class="legend">
+    <span><i class="swatch sw-a"></i> engine / active path</span>
+    <span><i class="swatch sw-d"></i> knowledge &amp; data</span>
+    <span><i class="swatch sw-m"></i> model</span>
+  </div>
+
+  <div class="map">
+    <div class="band">
+      <div class="lyr">you</div>
+      <div class="chips"><span class="chip">terminal · natural language</span></div>
+    </div>
+    <div class="link"></div>
+
+    <div class="band">
+      <div class="lyr">interface</div>
+      <div class="chips">
+        <span class="chip mono">repl.py <small>· interactive + slash cmds</small></span>
+        <span class="chip mono">cli.py <small>· ask · run · recall · teach · doctor</small></span>
+      </div>
+    </div>
+    <div class="link"></div>
+
+    <div class="band">
+      <div class="lyr">engine</div>
+      <div class="chips">
+        <span class="chip lead mono">agent.py <small>· the turn engine</small></span>
+        <span class="chip mono">planner.py</span>
+        <span class="chip mono">safety.py</span>
+        <span class="chip mono">context.py</span>
+      </div>
+    </div>
+    <div class="link two"></div>
+
+    <div class="band">
+      <div class="lyr">tools</div>
+      <div class="chips">
+        <span class="chip mono">run_command</span>
+        <span class="chip mono">read / list</span>
+        <span class="chip mono">write_file · apply_edit</span>
+        <span class="chip mono">describe_image</span>
+        <span class="chip data mono">search_knowledge</span>
+        <span class="chip data mono">search_memory</span>
+        <span class="chip data mono">remember</span>
+      </div>
+    </div>
+    <div class="link"></div>
+
+    <div class="band">
+      <div class="lyr">stores</div>
+      <div class="chips">
+        <span class="chip data mono">setup card</span>
+        <span class="chip data mono">cookbook RAG</span>
+        <span class="chip data mono">memory</span>
+        <span class="chip data mono">lessons</span>
+      </div>
+    </div>
+    <div class="link"></div>
+
+    <div class="band">
+      <div class="lyr">model</div>
+      <div class="chips">
+        <span class="chip model mono">qwen2.5 7B <small>· tool-calling</small></span>
+        <span class="chip model mono">nomic-embed <small>· RAG</small></span>
+        <span class="chip model mono">llava <small>· vision</small></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="rule"></div>
+
+  <!-- ============ TURN FLOW ============ -->
+  <p class="eyebrow">Turn lifecycle — <span class="mono">agent.run_turn()</span></p>
+  <div class="legend">
+    <span><i class="swatch sw-d"></i> reads a store</span>
+    <span><i class="swatch sw-m"></i> calls the model</span>
+    <span><i class="swatch sw-a"></i> writes a store</span>
+  </div>
+
+  <div class="flow">
+    <div class="step" data-n="1">
+      <div><h4>checkpoint + refresh workspace</h4>
+        <p>Snapshot history for atomic rollback; read git branch/dirty, project type &amp; files.</p></div>
+      <div class="touch"><span class="tag">git</span></div>
+    </div>
+    <div class="step" data-n="2">
+      <div><h4>gather context <span class="mono" style="color:var(--ink-faint)">(only when intent matches)</span></h4>
+        <p>Recall past activity + retrieve cookbook/setup — gated on recall / setup / how-to phrasing.</p></div>
+      <div class="touch"><span class="tag d">cookbook</span><span class="tag d">memory</span></div>
+    </div>
+    <div class="step" data-n="3">
+      <div><h4>plan?</h4>
+        <p>Multi-step request → <span class="mono">planner</span> decomposes into a checklist, run step-by-step.</p></div>
+      <div class="touch"><span class="tag m">model</span></div>
+    </div>
+    <div class="step" data-n="4">
+      <div><h4>assemble prompt</h4>
+        <p>persona + <b>lessons</b> + workspace + machine · summary · trimmed history · context · rules restated.</p></div>
+      <div class="touch"><span class="tag d">lessons</span></div>
+    </div>
+    <div class="step" data-n="5">
+      <div><h4>model turn (stream)</h4>
+        <p>Ollama returns text or structured tool calls. Model stays warm for the whole loop.</p></div>
+      <div class="touch"><span class="tag m">qwen2.5</span></div>
+    </div>
+    <div class="step" data-n="6">
+      <div><h4>tool loop · safety gate</h4>
+        <p>Each call is risk-classified: read-only auto-runs, else confirm. Results feed back; repeat.</p></div>
+      <div class="touch"><span class="tag">safety</span><span class="tag">zsh</span></div>
+    </div>
+    <div class="step" data-n="7">
+      <div><h4>final answer</h4>
+        <p>No more tool calls → the reply is rendered as streaming markdown.</p></div>
+      <div class="touch"></div>
+    </div>
+    <div class="step" data-n="8">
+      <div><h4>summarise if over budget</h4>
+        <p>Fold oldest turns into a running summary so the prompt stays inside <span class="mono">num_ctx</span>.</p></div>
+      <div class="touch"><span class="tag m">model</span></div>
+    </div>
+    <div class="step" data-n="9">
+      <div><h4>record memory + learn</h4>
+        <p>Append this turn (question, answer, commands) to memory; distil a rule if you taught one.</p></div>
+      <div class="touch"><span class="tag a">memory</span><span class="tag a">lessons</span></div>
+    </div>
+    <div class="step" data-n="10">
+      <div><h4>unload &amp; free RAM</h4>
+        <p>Unload-each-turn mode evicts the models — lowest idle memory &amp; battery draw.</p></div>
+      <div class="touch"><span class="tag m">ollama</span></div>
+    </div>
+  </div>
+
+  <!-- ============ STORES + SAFETY ============ -->
+  <div class="grid2">
+    <div class="card">
+      <h3>Four knowledge stores</h3>
+      <p class="sub">What it knows vs. what it did vs. what it should do.</p>
+      <div class="store"><span class="k">setup card</span><span class="v">machine, tools, projects</span><span class="w">always in prompt</span></div>
+      <div class="store"><span class="k">cookbook RAG</span><span class="v">how to form commands + setup detail</span><span class="w">on setup / how-to intent</span></div>
+      <div class="store"><span class="k">memory</span><span class="v">past turns + commands (all sessions)</span><span class="w">on recall intent · append-only</span></div>
+      <div class="store"><span class="k">lessons</span><span class="v">your rules &amp; corrections</span><span class="w">always · top + tail of prompt</span></div>
+    </div>
+
+    <div class="card">
+      <h3>Safety — every command</h3>
+      <p class="sub">Classified before it runs; anything unproven is at least mutating.</p>
+      <div class="tier">
+        <i class="dot g"></i><span class="lab">read-only</span>
+        <span class="beh">auto-runs</span>
+        <span class="ex">ls · git status · lsof · find | xargs wc</span>
+      </div>
+      <div class="tier">
+        <i class="dot w"></i><span class="lab">mutating</span>
+        <span class="beh">confirm first</span>
+        <span class="ex">git commit · npm install · curl · &gt; file</span>
+      </div>
+      <div class="tier">
+        <i class="dot c"></i><span class="lab">danger</span>
+        <span class="beh">always confirm — even in /yolo</span>
+        <span class="ex">rm · dd · sudo · git push · $(…) · fork bomb</span>
+      </div>
+    </div>
+  </div>
+
+  <p class="foot">local · on-device · ~3.7k lines across 15 modules — see MANUAL.md &amp; ARCHITECTURE.md</p>
+</div>
+
+<script>
+  (function(){
+    var btn=document.getElementById('tg');
+    btn.addEventListener('click',function(){
+      var root=document.documentElement;
+      var dark=matchMedia('(prefers-color-scheme:dark)').matches;
+      var cur=root.getAttribute('data-theme')||(dark?'dark':'light');
+      root.setAttribute('data-theme',cur==='dark'?'light':'dark');
+    });
+  })();
+</script>

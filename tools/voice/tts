@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""tts - local, offline text-to-speech via Kokoro (kokoro-onnx).
+
+Usage:
+  tts "some text"                 # speak it out loud
+  tts "some text" -o out.wav      # save to file (no playback)
+  echo "piped text" | tts         # read from stdin
+  tts "hi" -v am_michael          # pick a voice
+  tts --voices                    # list available voices
+
+Models live in $KOKORO_DIR (default ~/models/kokoro/). Default voice: af_heart.
+"""
+import argparse, os, sys, subprocess, tempfile
+
+HOME = os.path.expanduser("~")
+KOKORO_DIR = os.path.expanduser(os.environ.get("KOKORO_DIR", os.path.join(HOME, "models/kokoro")))
+MODEL = os.path.join(KOKORO_DIR, "kokoro-v1.0.onnx")
+VOICES = os.path.join(KOKORO_DIR, "voices-v1.0.bin")
+
+
+def main():
+    p = argparse.ArgumentParser(description="Local offline TTS via Kokoro")
+    p.add_argument("text", nargs="?", help="text to speak (or pipe via stdin)")
+    p.add_argument("-o", "--out", help="save WAV here instead of playing")
+    p.add_argument("-v", "--voice", default="af_heart", help="voice name")
+    p.add_argument("-s", "--speed", type=float, default=1.0, help="speed (0.5-2.0)")
+    p.add_argument("-l", "--lang", default="en-us", help="language code")
+    p.add_argument("--voices", action="store_true", help="list voices and exit")
+    a = p.parse_args()
+
+    from kokoro_onnx import Kokoro
+    k = Kokoro(MODEL, VOICES)
+
+    if a.voices:
+        print("\n".join(sorted(k.get_voices())))
+        return
+
+    text = a.text if a.text is not None else sys.stdin.read()
+    text = (text or "").strip()
+    if not text:
+        p.error("no text given (pass an argument or pipe via stdin)")
+
+    samples, sr = k.create(text, voice=a.voice, speed=a.speed, lang=a.lang)
+
+    import soundfile as sf
+    if a.out:
+        sf.write(a.out, samples, sr)
+        print(f"saved {len(samples)/sr:.1f}s -> {a.out}")
+    else:
+        tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+        sf.write(tmp.name, samples, sr)
+        subprocess.run(["afplay", tmp.name])
+        os.unlink(tmp.name)
+
+
+if __name__ == "__main__":
+    main()

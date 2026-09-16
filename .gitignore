@@ -1,0 +1,39 @@
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[oc]
+.venv/
+venv/
+.build-venv/
+*.egg-info/
+.pytest_cache/
+
+# Node
+node_modules/
+
+# Build output
+dist/
+tools/diskscope/build/*
+!tools/diskscope/build/icon.html
+!tools/diskscope/build/icon.icns
+!tools/diskscope/build/icon-1024.png
+tools/dev/overlay/out/
+
+# Machine-specific — generated locally, never commit
+tools/dev/devtools.json
+tools/dev/devtools.json.bak
+tools/dev/backups/
+
+# Secrets & local state
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.log
+.claude/
+.vercel/

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Read lines from stdin and speak each one. Ctrl+D or Ctrl+C to exit.
+echo "Type, hit enter to speak. Ctrl+C to exit."
+while IFS= read -r -p "> " line; do
+  [ -z "$line" ] && continue
+  /usr/bin/say "$line" &
+done

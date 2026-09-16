@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+  <title>dev</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="card" id="card">
+    <header class="title-bar">
+      <div class="brand">
+        <span class="dot brand-dot"></span>
+        <span class="brand-text">dev</span>
+      </div>
+      <div class="hint" id="hint">⌘⌃J toggle  ·  ⌘⌃G ghost  ·  / cmd</div>
+      <button class="btn-close" id="close" title="hide">×</button>
+    </header>
+
+    <section class="card-body">
+      <div class="panel">
+        <div class="panel-title">SERVICES</div>
+        <div class="rows" id="services"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title">PORTS</div>
+        <div class="rows" id="ports"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title">DIRTY REPOS</div>
+        <div class="rows" id="dirty"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title">SYSTEM</div>
+        <div class="rows sys" id="system"></div>
+      </div>
+
+      <div class="panel console-panel">
+        <div class="panel-title console-title">
+          <span>CONSOLE</span>
+          <span class="console-hint">try: status · port · dirty · doctor · clean · help</span>
+        </div>
+        <pre class="console-output" id="console-output"></pre>
+        <div class="console-input-wrap">
+          <span class="console-prompt">dev&nbsp;›</span>
+          <input
+            id="console-input"
+            class="console-input"
+            type="text"
+            spellcheck="false"
+            autocomplete="off"
+            placeholder="type a subcommand and press Enter (↑/↓ history, Ctrl+L clear)"
+          />
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span id="status">loading…</span>
+      <button class="btn-tiny" id="refresh" title="refresh">↻</button>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

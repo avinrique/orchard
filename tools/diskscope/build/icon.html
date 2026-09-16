@@ -1,0 +1,26 @@
+<html><body style="margin:0;width:1024px;height:1024px;background:transparent">
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f2f2d"/><stop offset="1" stop-color="#171716"/>
+    </linearGradient>
+    <filter id="sh" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="18" flood-color="#000" flood-opacity=".35"/>
+    </filter>
+  </defs>
+  <rect x="92" y="92" width="840" height="840" rx="196" fill="url(#bg)" filter="url(#sh)"/>
+  <!-- capacity ring: blue = in use, orange = reclaimable, grey = free -->
+  <g transform="translate(512,512) rotate(-90)" fill="none" stroke-linecap="round">
+    <circle r="248" stroke="#3a3a37" stroke-width="86"/>
+    <circle r="248" stroke="#3987e5" stroke-width="86"
+            stroke-dasharray="855 1558" stroke-dashoffset="0"/>
+    <circle r="248" stroke="#eb6834" stroke-width="86"
+            stroke-dasharray="405 1558" stroke-dashoffset="-880"/>
+  </g>
+  <circle cx="512" cy="512" r="158" fill="#171716"/>
+  <g transform="translate(512,512)">
+    <rect x="-86" y="-52" width="172" height="26" rx="13" fill="#f2f1ec"/>
+    <rect x="-86" y="-11" width="118" height="26" rx="13" fill="#a9a8a1"/>
+    <rect x="-86" y="30"  width="62"  height="26" rx="13" fill="#75746e"/>
+  </g>
+</svg></body></html>

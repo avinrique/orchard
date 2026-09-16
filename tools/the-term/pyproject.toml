@@ -1,0 +1,36 @@
+[project]
+name = "the-term"
+version = "0.1.0"
+description = "the_term — a local, RAG-aware terminal agent powered by Ollama"
+readme = "README.md"
+authors = [
+    { name = "Abhinav Gupta (avinrique)" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "ddgs>=9.14.4",
+    "numpy>=2.5.1",
+    "ollama>=0.6.2",
+    "prompt-toolkit>=3.0.52",
+    "rich>=15.0.0",
+    "textual>=8.2.8",
+]
+
+[project.optional-dependencies]
+# Local, offline voice I/O (opt-in): Kokoro TTS + faster-whisper STT + mic capture.
+# `uv tool install --with the-term[voice] .` or add to the tool env directly.
+voice = [
+    "kokoro-onnx>=0.5.0",
+    "soundfile>=0.13.0",
+    "faster-whisper>=1.2.0",
+    "sounddevice>=0.5.0",
+]
+
+[project.scripts]
+term = "the_term.cli:main"
+the-term = "the_term.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.17,<0.12.0"]
+build-backend = "uv_build"

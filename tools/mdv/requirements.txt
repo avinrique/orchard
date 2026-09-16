@@ -1,0 +1,9 @@
+markdown-it-py>=3.0
+mdit-py-plugins>=0.4
+linkify-it-py>=2.0
+pygments>=2.17
+pywebview>=5.0
+textual>=0.80
+textual-image>=0.7
+rich>=13.0
+pillow>=10.0

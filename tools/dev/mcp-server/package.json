@@ -1,0 +1,19 @@
+{
+  "name": "@dev-env/mcp-server",
+  "version": "2.0.0",
+  "description": "MCP server for the dev-env CLI — exposes dev environment tools to AI agents",
+  "main": "index.js",
+  "type": "module",
+  "bin": {
+    "dev-env-mcp": "index.js"
+  },
+  "scripts": {
+    "start": "node index.js"
+  },
+  "keywords": ["mcp", "dev-tools", "cli", "ai-agent"],
+  "author": "Abhinav Gupta (https://github.com/avinrique)",
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.28.0"
+  }
+}
