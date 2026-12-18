@@ -194,15 +194,16 @@ SKIP_DIRS = {
 
 # A `node_modules` / `build` / `venv` inside these is part of something
 # installed (an editor extension, a Claude extension, a global npm CLI, an app
-# bundle), not a project's rebuildable output — `npm install` in your repo
-# won't bring it back. Name rules never fire here; path rules still do.
+# bundle, a Homebrew package), not a project's rebuildable output — `npm
+# install` in your repo won't bring it back. Name rules never fire here; path
+# rules still do.
 INSTALLED_MARKERS = (
     ".app/", "/Library/Application Support/", "/Claude Extensions/",
     "/extensions/", "/lib/node_modules", "/.vscode-server/",
     "/.nvm/", "/.volta/", "/.bun/install/global", "/Library/pnpm/global",
     "/.npm-global/", "/.local/share/", "/.claude/", "/.rustup/",
     "/.cargo/", "/.pyenv/versions/", "/Library/Containers/",
-    "/Library/Group Containers/",
+    "/Library/Group Containers/", "/opt/homebrew/",
 )
 
 

@@ -56,6 +56,10 @@ const runR = (cmd, timeout = 15000) => {
     const out = execSync(cmd, {
       encoding: "utf-8",
       timeout,
+      // dev.sh traps TERM, and zsh defers a trap while a foreground child runs —
+      // the default SIGTERM would leave this call (and the whole server, since
+      // execSync blocks) hung until that child exits. KILL makes the timeout real.
+      killSignal: "SIGKILL",
       maxBuffer: 16 * 1024 * 1024,
       shell: process.env.SHELL || "/bin/zsh",
       env: { ...process.env, HOME },
@@ -498,7 +502,7 @@ server.tool(
     if (/[;`$|&]/.test(user) || /[;`$|&]/.test(host)) return text("Invalid user or host");
     const found = run(`find ${esc(CLOUD_DIR)} -name ${esc(pem_file)} 2>/dev/null`);
     const pemPath = found.split("\n")[0].trim();   // find can return several matches
-    if (!pemPath || !pemPath.startsWith(HOME)) return text(`PEM key "${pem_file}" not found`);
+    if (!pemPath || !pemPath.startsWith(CLOUD_DIR)) return text(`PEM key "${pem_file}" not found`);
     return text(`ssh -i ${esc(pemPath)} ${user}@${host}`);
   }
 );

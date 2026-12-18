@@ -70,6 +70,7 @@ def parse_file(path, start=0, out=None):
                 continue
             try: d = json.loads(line)
             except Exception: continue
+            if not isinstance(d, dict): continue
             t = d.get("type")
             if out["cwd"] is None and d.get("cwd"): out["cwd"] = d["cwd"]
             if t == "ai-title":
@@ -105,6 +106,12 @@ def all_transcripts():
             if fn.endswith(".jsonl"):
                 yield os.path.join(root, fn)
 
+def sub_transcripts(tp, sid):
+    """One session's subagent transcripts, workflow agents (subagents/workflows/<id>/) included."""
+    sub = os.path.join(os.path.dirname(tp), sid, "subagents") if tp else ""
+    if not os.path.isdir(sub): return []
+    return [os.path.join(root, fn) for root, _, files in os.walk(sub) for fn in files if fn.endswith(".jsonl")]
+
 def load(quiet=False, scan=True):
     try:
         cache = json.load(open(CACHE))
@@ -135,7 +142,7 @@ def load(quiet=False, scan=True):
         for p, s in results:
             s["key"] = keys[p]; files[p] = s
         os.makedirs(DATA, exist_ok=True)
-        tmp = CACHE + ".tmp"
+        tmp = f"{CACHE}.{os.getpid()}.tmp"  # per process: two runs sharing one tmp file lose it under each other
         json.dump({"v": CACHE_VERSION, "files": files}, open(tmp, "w"), separators=(",", ":"))
         os.replace(tmp, CACHE)
         write_summary(files)
@@ -157,7 +164,7 @@ def write_summary(files):
            "sessions": {k: [S.get("cwd"), S["tot"].total, today[k]["tot"].total if k in today else 0]
                         for k, S in sessions.items()},
            "today": sum(S["tot"].total for S in today.values())}
-    tmp = SUMMARY + ".tmp"
+    tmp = f"{SUMMARY}.{os.getpid()}.tmp"
     json.dump(out, open(tmp, "w"), separators=(",", ":"))
     os.replace(tmp, SUMMARY)
 
@@ -185,7 +192,7 @@ def build(files, since=None, until=None):
                                  "models": defaultdict(Tot), "limits": [], "nagents": 0, "errors": 0}
         if not s["sub"]:
             S["cwd"] = s["cwd"] or S["cwd"]; S["title"] = s["title"] or S["title"]
-        else:
+        elif s["msgs"] or s["limits"]:  # not a workflow's journal.jsonl, which holds no replies
             S["nagents"] += 1
         S["cwd"] = S["cwd"] or s["cwd"]
         S["errors"] += s.get("errors", 0)
@@ -239,7 +246,7 @@ def dur(a, b):
 
 def short_path(p):
     if not p: return "?"
-    return "~" + p[len(HOME):] if p.startswith(HOME) else p
+    return "~" + p[len(HOME):] if p == HOME or p.startswith(HOME + "/") else p
 
 def project_name(S):
     if S.get("cwd"): return short_path(S["cwd"])
@@ -267,6 +274,7 @@ def ellip(s, n):
 
 def status(S, ends, now):
     e = ends.get(S["id"])
+    if e and S["last"] and S["last"] > (e.get("ended") or 0): e = None  # resumed after that end was logged
     if S["last"] and now - S["last"] < 15 * 60 and not e: return green("live")
     if S["limits"]: return red("limit")
     if e: return {"prompt_input_exit": "exit", "clear": "clear", "logout": "logout",
@@ -337,7 +345,7 @@ def cmd_tree(sessions, since_label):
                      bold(fmt(t.total)), when(f["last"])])
         for k in sorted(kids[p], key=lambda k: -F[k]["tot"].total):
             walk(k, depth + 1, os.path.basename(k))
-    walk(HOME, 0, "~")
+    if HOME in F: walk(HOME, 0, "~")
     if "(outside ~)" in F: walk("(outside ~)", 0, "(outside ~)")
     print(cyan(f"Claude Code tokens by folder — {since_label}  (each folder includes its subfolders)\n"))
     table(rows, ["folder", "sess", "output", "TOTAL", "last active"], right={1, 2, 3})
@@ -393,7 +401,7 @@ def cmd_agents(prefix):
     if not dirs: sys.exit(f"no session starting with {prefix} that has subagents")
     if len(dirs) > 1: sys.exit("ambiguous: " + ", ".join(os.path.basename(d)[:12] for d in dirs[:8]))
     rows = []
-    for f in glob.glob(os.path.join(dirs[0], "subagents", "*.jsonl")):
+    for f in glob.glob(os.path.join(dirs[0], "subagents", "**", "*.jsonl"), recursive=True):
         usage = {}; imgs = 0
         for line in open(f, errors="replace"):
             try: j = json.loads(line)
@@ -437,12 +445,13 @@ def cmd_limits(files, n):
         for ts, txt in s["limits"]:
             if ts: hits.append((ts, txt, s))
     hits.sort(key=lambda h: h[0])
-    # the same limit shows up once per retry; keep the first per message text
-    first = {}
+    # the same limit shows up once per retry; keep the first per message text in each limit window
+    events, kept = [], {}
     for ts, txt, s in hits:
         k = re.sub(r"\s+", " ", txt)
-        if k not in first or ts - first[k][0] > 7 * 86400: first[k] = (ts, txt, s)
-    events = sorted(first.values(), key=lambda h: h[0])[-n:]
+        if k not in kept or ts - kept[k] > (7 * 86400 if "weekly" in txt.lower() else 5 * 3600):
+            kept[k] = ts; events.append((ts, txt, s))
+    events = events[-n:]
     if not events: print("no limit hits found"); return
     rows = []
     for ts, txt, s in events:
@@ -476,14 +485,13 @@ def cmd_hook():
     """SessionEnd hook: write a summary line for the session that just ended."""
     try: hook = json.load(sys.stdin)
     except Exception: hook = {}
+    if not isinstance(hook, dict): hook = {}
     sid = hook.get("session_id")
     if not sid: return
     # read only this session's transcripts (main + subagents), not the whole cache
     tp = hook.get("transcript_path") or ""
     paths = [tp] if os.path.isfile(tp) else [p for p in all_transcripts() if sid in p]
-    subdir = os.path.join(os.path.dirname(tp), sid, "subagents") if tp else ""
-    if os.path.isdir(subdir):
-        paths += [os.path.join(subdir, f) for f in os.listdir(subdir) if f.endswith(".jsonl")]
+    paths += sub_transcripts(tp, sid)
     S = build(dict(parse_file(p) for p in set(paths))).get(sid)
     t = S["tot"] if S else Tot()
     rec = {"session_id": sid, "ended": time.time(), "reason": hook.get("reason"),
@@ -497,16 +505,13 @@ def cmd_hook():
 
 def live_session(sid, tp):
     """This session's totals, reading only bytes appended since the last call."""
-    files = [tp] if tp and os.path.isfile(tp) else []
-    sub = os.path.join(os.path.dirname(tp), sid, "subagents") if tp else ""
-    if os.path.isdir(sub):
-        files += [os.path.join(sub, f) for f in os.listdir(sub) if f.endswith(".jsonl")]
+    files = ([tp] if tp and os.path.isfile(tp) else []) + sub_transcripts(tp, sid)
     os.makedirs(LIVE, exist_ok=True)
     state_path = os.path.join(LIVE, sid + ".json")
     try: state = json.load(open(state_path))
     except Exception: state = {}
     def save():
-        tmp = state_path + ".tmp"
+        tmp = f"{state_path}.{os.getpid()}.tmp"
         json.dump(state, open(tmp, "w"), separators=(",", ":"))
         os.replace(tmp, state_path)
     for p in files:
@@ -517,9 +522,11 @@ def live_session(sid, tp):
         if st and st.get("off") == size: continue
         _, state[p] = parse_file(p, st["off"] if st else 0, st)
         save()  # per file, so a run Claude Code cancels midway still keeps its progress
-    main, agents, m, today = Tot(), Tot(), midnight(), 0
-    for s in state.values():
-        for r in s["msgs"].values():
+    main, agents, m, today, seen = Tot(), Tot(), midnight(), 0, set()
+    for s in sorted(state.values(), key=lambda s: s["sub"]):  # main first: replies a subagent copied from it count once
+        for mid, r in s["msgs"].items():
+            if mid in seen: continue
+            seen.add(mid)
             (agents if s["sub"] else main).add(r)
             if r[0] and r[0] >= m: today += r[2] + r[3] + r[4] + r[5]
     return main, agents, today
@@ -541,6 +548,7 @@ def cmd_statusline():
     """Claude Code statusLine: session · context · project · today · plan limits."""
     try: hook = json.load(sys.stdin)
     except Exception: hook = {}
+    if not isinstance(hook, dict): hook = {}
     sid = hook.get("session_id") or ""
     tp = hook.get("transcript_path") or ""
     ws = hook.get("workspace") or {}
@@ -593,10 +601,18 @@ def cmd_setup(force=False, remove=False):
     me = shlex.quote(me)
     is_ours = lambda cmd: bool(re.search(r"cctok(['\"])?\s+(hook|statusline)\s*$", cmd or ""))
 
-    hooks = cfg.setdefault("hooks", {})
-    groups = [g for g in hooks.get("SessionEnd", [])
-              if not any(is_ours(h.get("command")) for h in g.get("hooks", []))]
     sl = cfg.get("statusLine") or {}
+    hooks = cfg.get("hooks") or {}
+    groups, had_ours = [], is_ours(sl.get("command"))
+    for g in hooks.get("SessionEnd", []):
+        rest = [h for h in g.get("hooks", []) if not is_ours(h.get("command"))]
+        if len(rest) == len(g.get("hooks", [])): groups.append(g)
+        else:
+            had_ours = True
+            if rest: groups.append(dict(g, hooks=rest))  # someone else's hook in the same group stays
+    if remove and not had_ours:
+        print(f"nothing to remove: cctok is not in {short_path(path)}"); return
+    hooks = cfg.setdefault("hooks", {})
     notes = []
     prev = os.path.join(DATA, "previous-statusline.json")  # what --force replaced; restored on --remove
     if remove:
@@ -624,12 +640,15 @@ def cmd_setup(force=False, remove=False):
         else:
             notes.append(yellow("kept your existing statusLine: ") + str(sl.get("command"))
                          + "\n    run `cctok setup --force` to replace it with cctok's")
-    if os.path.exists(path):
+    # the backup is the settings from before cctok: a later run must not replace it with a file cctok already edited
+    if os.path.exists(path) and not (had_ours and os.path.exists(path + ".bak-cctok")):
         shutil.copy2(path, path + ".bak-cctok")
     os.makedirs(CLAUDE_DIR, exist_ok=True)
-    tmp = path + ".tmp"
+    real = os.path.realpath(path)  # write through a symlinked settings.json (dotfiles) instead of replacing the link
+    tmp = real + ".tmp"
     json.dump(cfg, open(tmp, "w"), indent=2, ensure_ascii=False)
-    os.replace(tmp, path)
+    if os.path.exists(real): shutil.copymode(real, tmp)  # it can hold API keys: keep a 0600 file 0600
+    os.replace(tmp, real)
     print(f"updated {short_path(path)}" + (f"  {dim('(backup: settings.json.bak-cctok)')}" if os.path.exists(path + ".bak-cctok") else ""))
     for n in notes: print("  · " + n)
     if not remove: print(dim("  takes effect on the next Claude Code session (or the next reply in an open one)"))
@@ -642,14 +661,17 @@ def main():
             del a[i:i + 2]; return v
         return default
     if "-h" in a or "--help" in a: print(__doc__); return
-    since_s = opt("--since"); n = int(opt("-n", 25))
+    since_s = opt("--since")
+    try: n = int(opt("-n", 25))
+    except (TypeError, ValueError): sys.exit("bad -n (use a number, e.g. -n 50)")
     cmd = a[0] if a else "projects"
     if cmd == "hook": return cmd_hook()
     if cmd in ("setup", "install-hook"): return cmd_setup("--force" in a, "--remove" in a)
     if cmd == "log": return cmd_log(n)
     if cmd == "refresh":
         try:
-            write_summary(load(quiet=True))
+            files = load(quiet=True)
+            if files or os.path.isdir(DATA): write_summary(files)  # else: no Claude Code data, nowhere to write
             for f in os.listdir(LIVE) if os.path.isdir(LIVE) else []:  # ended sessions' live state
                 if time.time() - os.path.getmtime(os.path.join(LIVE, f)) > 3 * 86400:
                     os.remove(os.path.join(LIVE, f))
@@ -684,5 +706,6 @@ def main():
     else: print(__doc__)
 
 if __name__ == "__main__":
-    try: main()
-    except BrokenPipeError: pass
+    try: main(); sys.stdout.flush()
+    except BrokenPipeError:  # `cctok | head`: point stdout at /dev/null so the exit-time flush stays quiet too
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())

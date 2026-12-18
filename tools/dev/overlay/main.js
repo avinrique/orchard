@@ -10,10 +10,16 @@
 
 const { app, BrowserWindow, ipcMain, globalShortcut, screen } = require('electron');
 const { exec } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const DEV_BIN = process.env.DEV_BIN || path.join(os.homedir(), '.local/bin/dev');
+// Prefer the dev.sh this overlay ships next to (so the HUD drives the matching
+// CLI, not whatever older `dev` is linked into ~/.local/bin); fall back to the
+// installed link when there is no sibling (e.g. a packaged build).
+const BUNDLED_DEV = path.join(__dirname, '..', 'dev.sh');
+const DEV_BIN = process.env.DEV_BIN ||
+  (fs.existsSync(BUNDLED_DEV) ? BUNDLED_DEV : path.join(os.homedir(), '.local/bin/dev'));
 const WIDTH = 420;
 const HEIGHT = 720;
 
@@ -33,8 +39,13 @@ const SHELL_PATH = [
 ].join(':');
 
 function runDev(args, cb) {
-  exec(`${DEV_BIN} ${args}`, {
+  // DEV_BIN is a path (may contain spaces) — single-quote it for the shell.
+  const child = exec(`'${DEV_BIN.replace(/'/g, `'\\''`)}' ${args}`, {
     timeout: 60000,
+    // dev.sh traps TERM and zsh defers the trap while a foreground child runs
+    // (`logs -f`, `serve`, `run <server>`), so the default SIGTERM never ends the
+    // call and the console stays locked. KILL makes the 60s timeout real.
+    killSignal: 'SIGKILL',
     env: { ...process.env, PATH: SHELL_PATH, HOME: os.homedir() },
     shell: '/bin/zsh',
     maxBuffer: 4 * 1024 * 1024,
@@ -49,6 +60,9 @@ function runDev(args, cb) {
     const stripAnsi = (s) => (s || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
     cb(err, stripAnsi(stdout), stripAnsi(stderr));
   });
+  // No terminal behind the HUD: give dev EOF on stdin, or anything that reads it
+  // (`open <project>` execs a shell, y/N prompts) hangs until the timeout.
+  child.stdin.end();
 }
 
 function createWindow() {

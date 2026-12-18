@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 
 READONLY = "readonly"
 MUTATING = "mutating"
@@ -82,15 +83,16 @@ _DANGER_PATTERNS = [
     r"diskutil\s+(erase|reformat|partition)",
     r":\(\)\s*\{",                        # fork bomb :(){ :|:& };:
     r">\s*/dev/sd", r">\s*/dev/disk", r"of=/dev/",
-    r"\bchmod\b\s+-R\b", r"\bchown\b\s+-R\b",  # any recursive perm/owner change
+    # any recursive perm/owner change (-R anywhere, also inside -Rf / -fR)
+    r"\bch(mod|own)\b[^|;&]*\s-\w*(?-i:R)",
     r"\bsudo\b", r"\bsu\b\s",
     r"\bshutdown\b", r"\breboot\b", r"\bhalt\b", r"\bpoweroff\b",
     r"\bkillall\b", r"\bpkill\b", r"\bkill\b\s+-9\s+1\b",
-    r"(curl|wget)\b[^|]*\|\s*(sudo\s+)?(sh|bash|zsh)\b",   # curl | sh
+    r"(curl|wget)\b[^|]*\|\s*(sudo\s+)?(\S*/)?(sh|bash|zsh)\b",   # curl | sh
     r"\bgit\b[^|]*\b(push)\b[^|]*(--force|-f)\b",
     r"\bgit\b\s+reset\s+--hard", r"\bgit\b\s+clean\s+-\w*f",
     r"\bdocker\b\s+system\s+prune", r"\bdocker\b\s+(rm|rmi)\b[^|]*-\w*f",
-    r"\b>\s*/(etc|usr|bin|sbin|System|Library)\b",
+    r">\s*/(etc|usr|bin|sbin|System|Library)\b",
     r"\bfind\b[^|]*-delete\b", r"\bfind\b[^|]*-exec\s+rm\b",
     r"\btruncate\b", r"\bshred\b",
     r"\bnpm\b\s+publish", r"\bvercel\b[^|]*\bdeploy\b", r"\bvercel\b[^|]*--prod",
@@ -102,20 +104,23 @@ _ALWAYS_CONFIRM_PATTERNS = [
     r"\bssh\b\s", r"\bscp\b", r"\brsync\b",
 ]
 
-_DANGER_RE = [re.compile(p) for p in _DANGER_PATTERNS]
+# Case-insensitive: macOS's default filesystem is, so `RM -rf x` runs /bin/rm.
+_DANGER_RE = [re.compile(p, re.IGNORECASE) for p in _DANGER_PATTERNS]
 _CONFIRM_RE = [re.compile(p) for p in _ALWAYS_CONFIRM_PATTERNS]
 
 # Operators that separate pipeline/command segments. Includes a lone background
 # `&` (but not `&&`, `|&`, or fd-dup redirections like `2>&1` / `&>file`), so a
-# command hidden after `&` is still classified.
-_SEG_SPLIT = re.compile(r"&&|\|\||\|&|\||;|\n|(?<![<>&\d])&(?![>&])")
+# command hidden after `&` is still classified. `>|` is a (clobbering) redirect,
+# not a pipe, so it must not split.
+_SEG_SPLIT = re.compile(r"&&|\|\||\|&|(?<!>)\||;|\n|(?<![<>&])&(?![>&])")
 # Redirection to a real file (not /dev/null, not fd-dup like 2>&1) => writes.
 # No leading-whitespace anchor, so `echo x>~/.zshrc` (no space) is also caught.
 _WRITE_REDIRECT = re.compile(r"\d*>>?\s*(?!/dev/null)(?!&\d)\S")
 # Command / process substitution — the inner command executes, so a segment that
 # contains it can never be assumed read-only from its leading token alone.
 # (`$((` arithmetic expansion is excluded — it does not run commands.)
-_SUBST = re.compile(r"\$\((?!\()|`|<\(|>\(")
+# `=(…)` is zsh's temp-file process substitution.
+_SUBST = re.compile(r"\$\((?!\()|`|<\(|>\(|=\(")
 # find(1) actions that execute commands or write files.
 _FIND_ACTIONS = {"-exec", "-execdir", "-ok", "-okdir", "-delete",
                  "-fprint", "-fprint0", "-fprintf", "-fls"}

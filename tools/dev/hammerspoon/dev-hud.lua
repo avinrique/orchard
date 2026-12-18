@@ -1,8 +1,8 @@
 -- dev-hud: glass-style HUD overlay for the `dev` CLI.
 --
 -- Toggle hotkey:   Cmd+Ctrl+J  (change M.hotkey below)
--- While visible:   Esc / hotkey  -> hide
---                  r             -> force refresh
+-- While visible:   ⌘Esc / hotkey -> hide
+--                  ⌘R            -> force refresh
 --                  ⌘1..⌘9        -> toggle the Nth service
 --                  click row     -> toggle that service / copy PID
 --
@@ -13,7 +13,11 @@
 local M = {}
 
 M.hotkey      = { mods = {"cmd", "ctrl"}, key = "j" }
-M.devBin      = os.getenv("HOME") .. "/.local/bin/dev"
+-- Prefer the dev.sh this file ships next to (tools/dev/dev.sh) so the HUD drives
+-- the matching CLI; fall back to the installed link if this file was copied out.
+local here    = (debug.getinfo(1, "S").source or ""):match("^@(.*)/[^/]*$")
+M.devBin      = (here and hs.fs.pathToAbsolute(here .. "/../dev.sh"))
+                or (os.getenv("HOME") .. "/.local/bin/dev")
 M.refreshSecs = 5
 M.width       = 640
 M.height      = 460
@@ -141,7 +145,7 @@ function draw()
 
   -- title
   canvas[#canvas + 1] = textElem("dev", 22, 16, 200, 22, COLOR_TEXT, 18, nil, "left")
-  canvas[#canvas + 1] = textElem("Cmd+Ctrl+J to toggle  ·  Esc to close  ·  r to refresh  ·  ⌘1-9 toggle service",
+  canvas[#canvas + 1] = textElem("Cmd+Ctrl+J to toggle  ·  ⌘Esc to close  ·  ⌘R to refresh  ·  ⌘1-9 toggle service",
     22, 38, M.width - 44, 16, COLOR_MUTED, 11)
 
   if state.error then
