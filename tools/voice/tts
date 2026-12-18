@@ -28,6 +28,14 @@ def main():
     p.add_argument("--voices", action="store_true", help="list voices and exit")
     a = p.parse_args()
 
+    missing = [f for f in (MODEL, VOICES) if not os.path.isfile(f)]
+    if missing:
+        base = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+        sys.exit("tts: Kokoro model files not found:\n"
+                 + "".join(f"  {f}\n" for f in missing)
+                 + f"get them with:\n  mkdir -p {KOKORO_DIR} && cd {KOKORO_DIR}\n"
+                 + "".join(f"  curl -LO {base}/{os.path.basename(f)}\n" for f in missing).rstrip())
+
     from kokoro_onnx import Kokoro
     k = Kokoro(MODEL, VOICES)
 
@@ -48,9 +56,14 @@ def main():
         print(f"saved {len(samples)/sr:.1f}s -> {a.out}")
     else:
         tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-        sf.write(tmp.name, samples, sr)
-        subprocess.run(["afplay", tmp.name])
-        os.unlink(tmp.name)
+        tmp.close()
+        try:
+            sf.write(tmp.name, samples, sr)
+            subprocess.run(["afplay", tmp.name])
+        except KeyboardInterrupt:
+            pass
+        finally:
+            os.unlink(tmp.name)
 
 
 if __name__ == "__main__":

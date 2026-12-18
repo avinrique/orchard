@@ -14,6 +14,7 @@ orchard
    ● tts        offline text-to-speech (Kokoro)
    ● stt        offline speech-to-text (faster-whisper)
    ● speak      type lines, hear them (macOS say)
+   ● cctok      Claude Code token usage — per project, session, statusline
    ● term       local terminal agent on Ollama
 ```
 
@@ -22,7 +23,7 @@ orchard
 ```bash
 git clone https://github.com/avinrique/orchard.git ~/orchard
 cd ~/orchard
-./install.sh            # core: orchard, dev, memscope, diskscope, mdv, ss, speak
+./install.sh            # core: orchard, dev, memscope, diskscope, mdv, ss, speak, cctok
 ./install.sh all        # + tts/stt (large ML deps), the-term, dev's MCP server
 ./install.sh mdv voice  # pick tools
 ```
@@ -115,6 +116,28 @@ speak                             # type lines, macOS says them
 `tts` needs the two Kokoro model files in `$KOKORO_DIR` (default
 `~/models/kokoro`); the installer prints the download commands.
 
+### cctok: where your Claude Code tokens went
+
+```bash
+cctok                 # tokens per project, all time   (--since today / 7d / 5h)
+cctok tree            # every folder, subfolders rolled into their parents
+cctok sessions        # recent sessions: length, subagents' share, live / limit / ended
+cctok limits          # each session/weekly limit you hit + what you burned before it
+cctok setup           # add the statusline + session-end log to Claude Code
+```
+
+It reads the transcripts Claude Code already keeps in `~/.claude/projects`; no
+API key, nothing sent anywhere. If Claude Code is installed, the installer runs
+`cctok setup`, which puts a live line under the prompt:
+
+```
+◆ session 3.3M (agents 113k) · out 48.9k │ ctx 23% │ myproject 14.7B │ today 113M │ 5h 61% 7d 12%
+```
+
+An existing statusLine is kept unless you install with `FORCE=1`; `dev tokens`
+and dev's Projects menu show the same numbers.
+→ [tools/cctok](tools/cctok/README.md)
+
 ### term: a local terminal agent
 
 A terminal agent that runs on Ollama and uses RAG over your machine. It
@@ -141,8 +164,11 @@ orchard update     # git pull + re-run the installer
 - **dev's cloud helpers** read `~/.ssh/config` and PEM keys from your cloud
   directory to build `ssh` commands. They're local only, but think about which
   agents you give the MCP server to.
+- **cctok edits `~/.claude/settings.json`** (statusLine + a SessionEnd hook)
+  and keeps a backup next to it as `settings.json.bak-cctok`.
+  `cctok setup --remove` or `./install.sh --uninstall` takes both out.
 - **State lives outside the repo:** `~/.dev-env/`, `~/.cache/diskscope/`,
-  `~/.cache/memscope/`, `~/.the_term/`. `devtools.json` (your machine's tool
+  `~/.cache/memscope/`, `~/.the_term/`, `~/.claude/token-usage/`. `devtools.json` (your machine's tool
   inventory) is generated locally by `dev tools --refresh` and gitignored.
 
 ## Layout
@@ -157,6 +183,7 @@ tools/
   mdv/          mdv.py, mdv_tui.py
   ss-agent/     main.py
   voice/        tts, stt, speak
+  cctok/        cctok             — stdlib only
   the-term/     uv project
 ```
 

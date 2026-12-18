@@ -59,6 +59,28 @@ VISION_SCHEMAS: list[dict] = [
         {"path": {"type": "string"}, "question": {"type": "string"}}, ["path"]),
 ]
 
+DOC_SCHEMAS: list[dict] = [
+    _fn("search_documents",
+        "Search the user's ingested documents (PDFs, notes, scans) and return the "
+        "matching passages with `file p.12` citations. Use this for ANY question "
+        "about a document, report, invoice, paper, contract or 'the PDF'.",
+        {"query": {"type": "string"},
+         "document": {"type": "string",
+                      "description": "optional: restrict to one file name"}},
+        ["query"]),
+    _fn("ingest_document",
+        "Add a PDF/text/Word file to the searchable library, OCR-ing scanned pages. "
+        "Call this first when the user points at a file that is not ingested yet, "
+        "then search_documents to answer.",
+        {"path": {"type": "string"},
+         "pages": {"type": "string", "description": "optional range, e.g. '1-20'"},
+         "ocr": {"type": "string", "enum": ["auto", "force", "off"]}},
+        ["path"]),
+    _fn("list_documents",
+        "List the documents already ingested (name, pages, how they were read).",
+        {}),
+]
+
 MEMORY_SCHEMAS: list[dict] = [
     _fn("search_memory",
         "Recall past turns/actions across sessions ('what did I do about X', 'have I run Z').",
@@ -103,6 +125,8 @@ def tool_schemas_for(cfg) -> list[dict]:
         schemas += FILE_EDIT_SCHEMAS
     if getattr(cfg, "allow_vision", False):
         schemas += VISION_SCHEMAS
+    if getattr(cfg, "docs_enabled", False):
+        schemas += DOC_SCHEMAS
     if getattr(cfg, "memory_enabled", False):
         schemas += MEMORY_SCHEMAS
     if getattr(cfg, "lessons_enabled", False):
@@ -114,7 +138,7 @@ def tool_schemas_for(cfg) -> list[dict]:
 
 TOOL_NAMES = {t["function"]["name"] for t in TOOL_SCHEMAS + ASK_SCHEMAS + TASK_SCHEMAS
               + WEB_SCHEMAS + FILE_EDIT_SCHEMAS + VISION_SCHEMAS + MEMORY_SCHEMAS
-              + LEARN_SCHEMAS}
+              + DOC_SCHEMAS + LEARN_SCHEMAS}
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +150,7 @@ class ToolContext:
     cfg: object
     rag: object
     memory: object = None   # persistent past-activity store (search_memory)
+    docs: object = None     # ingested PDF/doc library (search_documents)
     lessons: object = None  # learned preferences/rules (remember)
     cwd: str = field(default_factory=os.getcwd)
     llm: object = None  # for describe_image (vision model)
@@ -176,6 +201,12 @@ class ToolRunner:
                 return self._apply_edit(args)
             if name == "describe_image":
                 return self._describe_image(args)
+            if name == "search_documents":
+                return self._search_documents(args)
+            if name == "ingest_document":
+                return self._ingest_document(args)
+            if name == "list_documents":
+                return self._list_documents(args)
             if name == "search_memory":
                 return self._search_memory(args)
             if name == "remember":
@@ -422,6 +453,76 @@ class ToolRunner:
         except (OSError, subprocess.SubprocessError):
             pass
         return str(path)
+
+    # -- documents (PDF library + OCR) ---------------------------------
+    def _inbox_hint(self) -> str:
+        try:
+            return str(self.ctx.docs.inbox)
+        except Exception:
+            return "~/.the_term/docs/inbox"
+
+    def _search_documents(self, args: dict) -> str:
+        query = (args.get("query") or "").strip()
+        if not query:
+            return "ERROR: empty query."
+        if self.ctx.docs is None:
+            return "The document library is disabled (docs_enabled=false)."
+        source = (args.get("document") or "").strip() or None
+        hits = self.ctx.docs.search(query, source=source)
+        self.ctx._emit("docs_search", {"query": query, "hits": len(hits),
+                                       "document": source})
+        if not hits:
+            if self.ctx.docs.count() == 0:
+                return (f"The document library is empty. Tell the user to drop files "
+                        f"in {self._inbox_hint()} and run `term docs --sync`, or call "
+                        "ingest_document with a path.")
+            have = ", ".join(self.ctx.docs.names()[:12]) or "(none)"
+            return (f"No passage in the library matches that. Ingested documents: "
+                    f"{have}. Either the answer isn't in them, or ingest the right "
+                    "file first with ingest_document.")
+        ctx = self.ctx.docs.format_context(hits, self.ctx.cfg.docs_max_chars)
+        return ("Passages from the user's documents (cite the [file p.N] labels "
+                "in your answer):\n" + ctx)
+
+    def _ingest_document(self, args: dict) -> str:
+        path = (args.get("path") or "").strip()
+        if not path:
+            return "ERROR: no path provided."
+        if self.ctx.docs is None:
+            return "The document library is disabled (docs_enabled=false)."
+        ocr = (args.get("ocr") or "").strip() or None
+        pages = (args.get("pages") or "").strip() or None
+        self.ctx._emit("docs_ingest_start", {"path": path, "ocr": ocr, "pages": pages})
+        result = self.ctx.docs.ingest(
+            self._resolve(path), ocr=ocr, pages=pages,
+            progress=lambda done, total, note: self.ctx._emit(
+                "docs_progress", {"path": path, "done": done, "total": total,
+                                  "note": note}))
+        self.ctx._emit("docs_ingest_done", result)
+        if result.get("error"):
+            return f"ERROR ingesting {result.get('name', path)}: {result['error']}"
+        if result.get("skipped"):
+            return (f"{result['name']} is already in the library "
+                    f"({result.get('chunks', 0)} chunks, {result.get('pages', 0)} pages). "
+                    "Use search_documents to query it.")
+        note = "; ".join(result.get("notes") or [])
+        return (f"Ingested {result['name']}: {result.get('pages', 0)} page(s) → "
+                f"{result.get('chunks', 0)} searchable chunk(s) "
+                f"[{result.get('method', 'text')}]."
+                + (f" Note: {note}." if note else "")
+                + " Now call search_documents to answer the question.")
+
+    def _list_documents(self, args: dict) -> str:
+        if self.ctx.docs is None:
+            return "The document library is disabled (docs_enabled=false)."
+        entries = self.ctx.docs.documents()
+        if not entries:
+            return (f"No documents ingested yet. Files dropped in {self._inbox_hint()} "
+                    "are picked up by `term docs --sync`.")
+        lines = [f"- {d.get('name')} — {d.get('pages', 0)} page(s), "
+                 f"{d.get('chunks', 0)} chunk(s), read via {d.get('method') or 'text'}"
+                 for d in entries]
+        return f"{len(entries)} document(s) in the library:\n" + "\n".join(lines)
 
     # -- memory --------------------------------------------------------
     def _search_memory(self, args: dict) -> str:

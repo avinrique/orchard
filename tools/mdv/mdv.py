@@ -13,12 +13,13 @@ import argparse
 import html
 import mimetypes
 import os
+import re
 import sys
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from markdown_it import MarkdownIt
 from mdit_py_plugins.anchors import anchors_plugin
@@ -31,6 +32,7 @@ from pygments.util import ClassNotFound
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 MD_SUFFIXES = {".md", ".markdown", ".mdown", ".mkd"}
+_MD_PUNCT = re.compile(r"[!-/:-@\[-`{-~]")  # anything Markdown lets you escape
 
 # ---------------------------------------------------------------- rendering
 
@@ -282,6 +284,15 @@ def make_handler(base_dir: Path, root_file: Path, native: bool = False):
                 return self._send(404, b"not found", "text/plain")
 
             if target.is_dir():
+                if not url_path.endswith("/"):
+                    # without the slash, relative links inside the page
+                    # would resolve against the parent directory
+                    self.send_response(301)
+                    self.send_header(
+                        "Location", "/" + quote(url_path.lstrip("/")) + "/")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 readme = next(
                     (target / n for n in ("README.md", "readme.md", "index.md")
                      if (target / n).is_file()), None)
@@ -291,7 +302,7 @@ def make_handler(base_dir: Path, root_file: Path, native: bool = False):
                     return self._send(200, self._listing(target, url_path),
                                       "text/html; charset=utf-8")
 
-            if target.suffix.lower() in MD_SUFFIXES:
+            if target.suffix.lower() in MD_SUFFIXES or target == root_file:
                 rel = "/" + str(target.relative_to(base_dir))
                 page = render_page(
                     target.read_text(errors="replace"),
@@ -312,8 +323,9 @@ def make_handler(base_dir: Path, root_file: Path, native: bool = False):
             for entry in sorted(directory.iterdir(), key=lambda e: (e.is_file(), e.name.lower())):
                 if entry.name.startswith("."):
                     continue
-                name = entry.name + ("/" if entry.is_dir() else "")
-                rows.append(f"- [{name}]({entry.name})")
+                slash = "/" if entry.is_dir() else ""
+                label = _MD_PUNCT.sub(r"\\\g<0>", entry.name + slash)
+                rows.append(f"- [{label}]({quote(entry.name)}{slash})")
             text = f"### `{url_path}`\n\n" + "\n".join(rows)
             return render_page(text, url_path, live=False).encode()
 
@@ -372,9 +384,14 @@ def main() -> int:
         return run_tui(md_file)
 
     base_dir = md_file.parent
-    server = ThreadingHTTPServer(
-        ("127.0.0.1", args.port),
-        make_handler(base_dir, md_file, native=not args.browser))
+    try:
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", args.port),
+            make_handler(base_dir, md_file, native=not args.browser))
+    except OSError as exc:
+        print(f"mdv: can't listen on port {args.port}: "
+              f"{exc.strerror or exc}", file=sys.stderr)
+        return 1
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
 

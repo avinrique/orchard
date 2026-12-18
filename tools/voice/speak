@@ -3,5 +3,5 @@
 echo "Type, hit enter to speak. Ctrl+C to exit."
 while IFS= read -r -p "> " line; do
   [ -z "$line" ] && continue
-  /usr/bin/say "$line" &
+  /usr/bin/say -- "$line" &
 done

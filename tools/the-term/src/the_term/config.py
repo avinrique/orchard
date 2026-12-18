@@ -156,6 +156,39 @@ class Config:
     rag_autoinject_min_score: float = 0.55
     rag_autoinject_max_chars: int = 1600
 
+    # --- Documents (your PDF/doc library + OCR) ---
+    # Drop files in ~/.the_term/docs/inbox and run `term docs --sync`, or
+    # `term ingest <file>` directly. Ingested text is chunked, embedded and
+    # searchable via the search_documents tool (with `file p.12` citations).
+    docs_enabled: bool = True
+    docs_top_k: int = 6
+    docs_min_score: float = 0.42      # cosine threshold for the explicit tool
+    docs_max_chars: int = 4000        # cap context returned by the tool
+    docs_chunk_chars: int = 1100      # bigger than cookbook chunks: prose, not recipes
+    docs_chunk_overlap: int = 180
+    docs_autoinject: bool = True      # inject hits when a turn is about a document
+    docs_autoinject_min_score: float = 0.5
+    docs_autoinject_max_chars: int = 2600
+
+    # --- OCR (scanned / image-only PDF pages) ---
+    # mode:   auto  -> OCR only pages whose text layer is thinner than
+    #                  pdf_min_page_chars (cheap: most PDFs never OCR)
+    #         force -> OCR every page, ignoring any text layer
+    #         off   -> text layer only
+    # engine: auto  -> `tesseract` if installed (fast, accurate), else the
+    #                  vision model; vision/tesseract pin one.
+    ocr_mode: str = "auto"
+    ocr_engine: str = "auto"
+    ocr_model: str = ""          # blank -> vision_model; a dedicated OCR-strong
+                                 # VLM (e.g. `ollama pull qwen2.5vl`) does better
+    ocr_lang: str = "eng"        # tesseract language(s), e.g. "eng+deu"
+    ocr_dpi: int = 300           # render resolution for OCR (tesseract is
+                                 # trained at ~300dpi; 200 measurably loses glyphs)
+    ocr_vision_max_px: int = 1400  # downscale before a vision model (it resizes anyway)
+    ocr_max_pages: int = 40      # per-document OCR budget (power/time guard)
+    ocr_timeout: int = 120       # seconds per page, per engine
+    pdf_min_page_chars: int = 60   # below this, a page counts as "needs OCR"
+
     # --- Context management ---
     # summarise oldest turns once history exceeds this fraction of num_ctx
     summarize_at_ratio: float = 0.6

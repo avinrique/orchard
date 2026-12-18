@@ -11,10 +11,12 @@ from __future__ import annotations
 import datetime as _dt
 import os
 import re
+from pathlib import Path
 
 from . import context as ctxmod
 from . import learning
 from . import planner
+from .docs import DocStore
 from .learning import LessonStore
 from .llm import LLM, OllamaError
 from .memory import MemoryStore
@@ -27,6 +29,7 @@ PERSONA = """You are `term`, a local terminal agent on the user's macOS machine 
 - Chat normally, or DO things by CALLING tools — never write a tool call as text, call it.
 - Use run_command to inspect/act (git, docker, files, and the dev / orchard CLIs). Read-only commands run automatically; state-changing ones ask first.
 - If unsure of a command's exact syntax, or asked about the user's setup/tools/projects, call search_knowledge first.
+- For anything in a PDF/document, call search_documents and cite the [file p.N] labels it returns; if the user names a file that isn't in the library yet, call ingest_document on it first (it OCRs scanned pages).
 - To SEE an image/screenshot, find its path (run `ls`) then call describe_image — never just report the filename. For current/external info not on this machine, use web_search.
 - For a job with several steps, call track_tasks first to lay out the checklist, then update it (done=true) as you finish each step.
 - Chain tools, then stop once you can answer. Be concise — SUMMARISE command output in a sentence or two; never echo long output or file lists verbatim. Never invent output, files, or versions — look them up with a tool."""
@@ -88,6 +91,46 @@ def _is_recall_query(text: str) -> bool:
     return bool(_RECALL_INTENT.search(text or ""))
 
 
+# "in the PDF / that report / page 4 / the invoice …" — questions the document
+# library answers. A file name that is actually ingested also counts (below).
+_DOC_INTENT = re.compile(
+    r"(?:"
+    # unambiguous document words
+    r"\b(?:pdf|ocr|scanned|invoice|receipt|payslip|datasheet|whitepaper|handbook|"
+    r"ebook|spec sheet|bank statement)\b"
+    r"|"
+    # ambiguous nouns, only when the user points at one ("the report", "my cv")
+    r"\b(?:the|this|that|these|my|our|attached|uploaded|ingested)\s+"
+    r"(?:document|doc|docs|report|paper|contract|agreement|policy|manual|statement|"
+    r"slides?|deck|letter|proposal|resume|cv)\b"
+    r"|"
+    # pointers into a document
+    r"\b(?:page\s+\d+|p\.\s?\d+|according to the|as per the|in the attachment)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _mentions_document(text: str, names: list[str]) -> bool:
+    """True if the message names an ingested file (with or without extension)."""
+    low = (text or "").lower()
+    for name in names:
+        if not name:
+            continue
+        if name.lower() in low:
+            return True
+        stem = Path(name).stem.lower()
+        if len(stem) >= 4 and stem in low:
+            return True
+    return False
+
+
+def _wants_documents(text: str, names: list[str] | None = None) -> bool:
+    if _DOC_INTENT.search(text or ""):
+        return True
+    return _mentions_document(text, names or [])
+
+
 class Agent:
     def __init__(self, cfg, llm: LLM, rag: RagStore, ui=None):
         self.cfg = cfg
@@ -107,6 +150,7 @@ class Agent:
 
         self.memory = MemoryStore(cfg, llm) if cfg.memory_enabled else None
         self.lessons = LessonStore(cfg) if cfg.lessons_enabled else None
+        self.docs = DocStore(cfg, llm) if getattr(cfg, "docs_enabled", False) else None
         self.turn_commands: list[str] = []
         self.tasks: list[dict] = []      # live checklist for multi-step tasks
         self.ctx_tokens = 0              # tokens in the current context (last prompt)
@@ -115,6 +159,7 @@ class Agent:
             cfg=cfg,
             rag=rag,
             memory=self.memory,
+            docs=self.docs,
             lessons=self.lessons,
             cwd=os.getcwd(),
             llm=llm,
@@ -263,6 +308,9 @@ class Agent:
         mem = self._recall(user_text)
         if mem:
             bits.append(mem)
+        library = self._doc_context(user_text)
+        if library:
+            bits.append(library)
         kb = self._retrieve(user_text)
         if kb:
             bits.append(kb)
@@ -279,6 +327,28 @@ class Agent:
             return ""
         ctx = self.memory.format_context(hits, self.cfg.memory_max_chars)
         return "Recalled from your PAST activity (earlier turns/sessions):\n" + ctx
+
+    def _doc_context(self, user_text: str) -> str:
+        """Pull passages from the ingested document library when the turn is
+        clearly about a document — the model can still call search_documents
+        itself, this just saves a round-trip on the common case."""
+        if not self.docs or not getattr(self.cfg, "docs_autoinject", False):
+            return ""
+        try:
+            if self.docs.count() == 0:
+                return ""
+            if not _wants_documents(user_text, self.docs.names()):
+                return ""
+            hits = self.docs.search(
+                user_text, k=3,
+                min_score=self.cfg.docs_autoinject_min_score)
+        except Exception:
+            return ""
+        if not hits:
+            return ""
+        ctx = self.docs.format_context(hits, self.cfg.docs_autoinject_max_chars)
+        return ("From the user's ingested documents (cite the [file p.N] labels):\n"
+                + ctx)
 
     def _record_memory(self, user_text: str, result: str) -> None:
         if not self.memory:

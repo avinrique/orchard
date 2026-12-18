@@ -25,6 +25,8 @@ SLASH = [
     ("/model", "<name>", "switch chat model"),
     ("/lite", "", "switch to the small/fast model"),
     ("/sleep", "", "unload the model (save battery)"),
+    ("/ingest", "<path>", "add a PDF/doc to the library (OCR-aware)"),
+    ("/docs", "(sync|open)", "list ingested documents"),
     ("/recall", "<query>", "search past activity + summarise"),
     ("/summary", "", "summarise recent activity"),
     ("/learn", "<text>", "teach a durable rule"),
@@ -88,6 +90,8 @@ _HELP = """[bold]slash commands[/]
   /save (name)       save this conversation
   /resume (name)     restore a saved conversation
   /sessions          list saved conversations
+  /ingest <path>     read a PDF/doc into the library (OCR-s scanned pages)
+  /docs              list ingested documents · /docs sync · /docs open
   /recall <query>    search your past activity (memory) and summarise it
   /summary           summarise your recent activity
   /learn <text>      teach a durable preference/rule (applied every turn)
@@ -225,6 +229,10 @@ class Repl:
             from . import session
             names = session.list_sessions()
             self.ui.info("saved sessions: " + (", ".join(names) if names else "(none)"))
+        elif cmd == "/ingest":
+            self._ingest(" ".join(args))
+        elif cmd == "/docs":
+            self._docs(args)
         elif cmd == "/recall":
             self._recall(" ".join(args))
         elif cmd == "/summary":
@@ -266,6 +274,79 @@ class Repl:
         else:
             self.ui.warn(f"unknown command: {cmd} — try /help")
         return False
+
+    # ------------------------------------------------------------------
+    def _ingest(self, raw: str) -> None:
+        """/ingest <path> — read a PDF/doc into the searchable library."""
+        store = getattr(self.agent, "docs", None)
+        if store is None:
+            self.ui.warn("the document library is disabled (docs_enabled=false).")
+            return
+        raw = raw.strip().strip('"').strip("'")
+        if not raw:
+            inbox = store.ensure_dirs()
+            self.ui.info(f"usage: /ingest <path>   ·   or drop files in {inbox} "
+                         "and run /docs sync")
+            return
+        with self.ui.console.status(f"reading {os.path.basename(raw)}…") as st:
+            def progress(done, total, note, _st=st):
+                _st.update(f"{note or 'page'} {done}/{total}")
+            result = store.ingest(raw, progress=progress)
+        if result.get("error"):
+            self.ui.error(f"{result.get('name', raw)}: {result['error']}")
+            return
+        if result.get("skipped"):
+            self.ui.note(f"{result['name']} is already ingested "
+                         f"({result.get('chunks', 0)} chunks).")
+            return
+        self.ui.info(f"📄 {result['name']} — {result.get('pages', 0)} page(s) → "
+                     f"{result.get('chunks', 0)} chunks [{result.get('method', 'text')}]")
+        for note in result.get("notes") or []:
+            self.ui.warn(note)
+
+    def _docs(self, args: list[str]) -> None:
+        """/docs · /docs sync · /docs open"""
+        store = getattr(self.agent, "docs", None)
+        if store is None:
+            self.ui.warn("the document library is disabled (docs_enabled=false).")
+            return
+        sub = (args[0].lower() if args else "")
+        inbox = store.ensure_dirs()
+        if sub == "open":
+            import subprocess
+            try:
+                subprocess.run(["open", str(inbox)], timeout=10)
+                self.ui.info(f"opened {inbox}")
+            except (OSError, subprocess.SubprocessError) as e:
+                self.ui.error(f"could not open {inbox}: {e}")
+            return
+        if sub == "sync":
+            with self.ui.console.status(f"scanning {inbox}…") as st:
+                def progress(done, total, note, _st=st):
+                    _st.update(f"{note or 'page'} {done}/{total}")
+                results = store.sync(progress=progress)
+            if not results:
+                self.ui.note(f"nothing new in {inbox}.")
+                return
+            for r in results:
+                if r.get("error"):
+                    self.ui.error(f"{r.get('name', '?')}: {r['error']}")
+                else:
+                    self.ui.info(f"📄 {r.get('name')} — {r.get('pages', 0)} page(s) → "
+                                 f"{r.get('chunks', 0)} chunks "
+                                 f"[{r.get('method', 'text')}]")
+            return
+        entries = store.documents()
+        if not entries:
+            self.ui.note(f"no documents yet — drop files in {inbox} and run /docs sync, "
+                         "or /ingest <path>.")
+            return
+        self.ui.console.print(f"[bold]documents[/] [dim]({store.count()} chunks)[/]")
+        for d in entries:
+            self.ui.console.print(f"  [cyan]{d.get('name')}[/] {d.get('pages', 0)}p · "
+                                  f"{d.get('chunks', 0)} chunks · "
+                                  f"{d.get('method') or 'text'}")
+        self.ui.console.print(f"  [dim]inbox: {inbox}[/]")
 
     # ------------------------------------------------------------------
     def _reindex(self) -> None:

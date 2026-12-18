@@ -21,6 +21,7 @@ APP_SLASH = [
     ("/help", "show commands"), ("/tools", "list tools"),
     ("/context", "what it knows"), ("/model", "switch model"),
     ("/lite", "small/fast model"), ("/sleep", "unload model"),
+    ("/ingest", "add a PDF/doc (OCR)"), ("/docs", "ingested documents"),
     ("/recall", "search past activity"), ("/summary", "summarise recent"),
     ("/learn", "teach a rule"), ("/lessons", "list rules"),
     ("/yolo", "auto-run all"), ("/safe", "confirm changes"),
@@ -392,6 +393,49 @@ class TermApp(App):
             self._toggle_voice()
         elif cmd == "/listen":
             self._listen()
+        elif cmd == "/ingest":
+            raw = " ".join(args).strip().strip('"').strip("'")
+            store = getattr(self.agent, "docs", None)
+            if store is None:
+                self.add_note("the document library is disabled.", "warn")
+            elif not raw:
+                self.add_note(f"usage: /ingest <path> — or drop files in "
+                              f"{store.ensure_dirs()} and run /docs sync")
+            else:
+                self._set_busy(True)
+                self.add_note(f"📄 reading {raw}…")
+                self._run_docs("ingest", raw)
+        elif cmd == "/docs":
+            sub = (args[0].lower() if args else "")
+            store = getattr(self.agent, "docs", None)
+            if store is None:
+                self.add_note("the document library is disabled.", "warn")
+            elif sub == "sync":
+                self._set_busy(True)
+                self.add_note("📄 syncing the inbox…")
+                self._run_docs("sync", "")
+            elif sub == "open":
+                import subprocess
+                inbox = store.ensure_dirs()
+                try:
+                    subprocess.run(["open", str(inbox)], timeout=10)
+                    self.add_note(f"opened {inbox}")
+                except Exception as e:
+                    self.add_note(f"could not open {inbox}: {e}", "err")
+            else:
+                entries = store.documents()
+                if not entries:
+                    self.add_note(f"no documents yet — drop files in "
+                                  f"{store.ensure_dirs()} and run /docs sync, "
+                                  "or /ingest <path>.")
+                else:
+                    self.add_note(
+                        f"📄 {len(entries)} document(s), {store.count()} chunks\n"
+                        + "\n".join(
+                            f"• {d.get('name')} — {d.get('pages', 0)}p · "
+                            f"{d.get('chunks', 0)} chunks · {d.get('method') or 'text'}"
+                            for d in entries)
+                        + f"\ninbox: {store.ensure_dirs()}")
         elif cmd in ("/recall", "/summary"):
             self._set_busy(True)
             self._run_memory(cmd, " ".join(args))
@@ -413,6 +457,44 @@ class TermApp(App):
         self.cfg.chat_model = resolved
         self._refresh_status()
         self.add_note(f"chat model → {resolved}")
+
+    @work(thread=True, exclusive=True)
+    def _run_docs(self, which: str, raw: str) -> None:
+        """Ingest / sync in a worker — OCR and embedding both block for a while."""
+        store = getattr(self.agent, "docs", None)
+
+        def progress(done, total, note):
+            self._t_status(f"{note or 'page'} {done}/{total}")
+
+        try:
+            results = ([store.ingest(raw, progress=progress)] if which == "ingest"
+                       else store.sync(progress=progress))
+        except Exception as e:
+            results = [{"name": raw or "inbox", "error": str(e)}]
+        if not results:
+            self.call_from_thread(self.add_note, "nothing new in the inbox.")
+        for r in results:
+            if r.get("error"):
+                self.call_from_thread(self.add_note,
+                                      f"📄 {r.get('name', '?')}: {r['error']}", "err")
+            elif r.get("skipped"):
+                self.call_from_thread(self.add_note,
+                                      f"📄 {r.get('name')} is already ingested "
+                                      f"({r.get('chunks', 0)} chunks).")
+            else:
+                self.call_from_thread(
+                    self.add_note,
+                    f"📄 {r.get('name')} — {r.get('pages', 0)} page(s) → "
+                    f"{r.get('chunks', 0)} chunks [{r.get('method', 'text')}]")
+                for note in r.get("notes") or []:
+                    self.call_from_thread(self.add_note, note, "warn")
+        self.call_from_thread(self._set_busy, False)
+
+    def _t_status(self, text: str) -> None:
+        try:
+            self.call_from_thread(self._refresh_status, text)
+        except Exception:
+            pass
 
     @work(thread=True, exclusive=True)
     def _run_memory(self, which: str, query: str) -> None:
@@ -510,8 +592,9 @@ class TermApp(App):
 
 
 _SLASH_HELP = (
-    "commands:  /model /lite /sleep · /recall /summary · /learn /lessons · "
-    "/context /tools · /say /voice /listen · /yolo /safe /run · /reset /clear /exit"
+    "commands:  /model /lite /sleep · /ingest <path> /docs [sync|open] · "
+    "/recall /summary · /learn /lessons · /context /tools · /say /voice /listen · "
+    "/yolo /safe /run · /reset /clear /exit"
 )
 
 
@@ -603,6 +686,23 @@ class TextualUI:
             self._t(a.add_note, f"🔎 knowledge: “{data['query']}” → {data['hits']} hit(s)")
         elif event == "memory_search":
             self._t(a.add_note, f"🧠 memory: “{data['query']}” → {data['hits']} match(es)")
+        elif event == "docs_search":
+            where = f" in {data['document']}" if data.get("document") else ""
+            self._t(a.add_note,
+                    f"📄 documents: “{data['query']}”{where} → {data['hits']} passage(s)")
+        elif event == "docs_ingest_start":
+            self._t(a.add_note, f"📄 ingesting {data['path']}…")
+        elif event == "docs_progress":
+            self._t(a._refresh_status,
+                    f"{data.get('note') or 'reading'} "
+                    f"({data.get('done', 0)}/{data.get('total', 0)})")
+        elif event == "docs_ingest_done":
+            if data.get("error"):
+                self._t(a.add_note, f"📄 {data.get('name', '?')}: {data['error']}", "err")
+            elif not data.get("skipped"):
+                self._t(a.add_note,
+                        f"📄 ingested {data.get('name')} ({data.get('pages', 0)} page(s) "
+                        f"→ {data.get('chunks', 0)} chunks · {data.get('method', 'text')})")
         elif event == "write_done":
             self._t(a.add_note, f"✎ wrote {data['path']} ({data['bytes']} bytes)")
         elif event == "write_skipped":

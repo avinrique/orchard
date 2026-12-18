@@ -105,13 +105,14 @@ def clean_slug(s: str, max_len: int = MAX_SLUG) -> str:
     return s or "untitled"
 
 
-def _first_content_line(raw: str) -> str:
-    """Return the first real line, skipping 'CATEGORY'/'FILENAME' labels.
+def _content_lines(raw: str) -> list[str]:
+    """Return the real lines, skipping 'CATEGORY'/'FILENAME' labels.
 
     LLaVA often echoes the prompt's template headers on their own line, or as a
     'FILENAME: foo' prefix. Both forms are stripped here so they never end up
     inside the slug.
     """
+    lines = []
     for line in raw.splitlines():
         line = line.strip()
         if not line:
@@ -124,25 +125,24 @@ def _first_content_line(raw: str) -> str:
                 line = line.split(":", 1)[1].strip()
                 break
         if line:
-            return line
-    return ""
+            lines.append(line)
+    return lines
 
 
 def _parse_llava_output(text: str) -> tuple[str, str]:
-    text = text.strip()
-    lines = text.split("\n", 1)
+    lines = _content_lines(text)
 
     category, filename = None, None
 
     if len(lines) >= 2:
-        category = clean_slug(_first_content_line(lines[0]))
-        filename = clean_slug(_first_content_line(lines[1]))
+        category = clean_slug(lines[0])
+        filename = clean_slug(lines[1])
 
     if not category or category not in _VALID_CATEGORIES:
         category = "other"
 
     if not filename or filename == "untitled":
-        filename = clean_slug(_first_content_line(text)) or "untitled"
+        filename = clean_slug(lines[0]) if lines else "untitled"
 
     return category, filename
 
@@ -282,13 +282,25 @@ def _notify(title: str, message: str):
         pass
 
 
-def check_ollama() -> bool:
+def ollama_models() -> list[str] | None:
+    """Names of the models Ollama has, or None if it can't be reached."""
     try:
         r = httpx.get(f"{OLLAMA_HOST}/api/tags", timeout=5)
-        models = [m["name"] for m in r.json().get("models", [])]
-        return any(MODEL in m for m in models)
+        return [m["name"] for m in r.json().get("models", [])]
     except Exception:
-        return False
+        return None
+
+
+def check_ollama() -> bool:
+    return any(MODEL in m for m in ollama_models() or [])
+
+
+def _require_watch_dir():
+    try:
+        next(WATCH_DIR.iterdir(), None)
+    except OSError as e:
+        err_console.print(f"[red]✗ Cannot read {WATCH_DIR}:[/] {e.strerror or e}")
+        raise typer.Exit(1)
 
 
 def _tally_line(counts: "Counter[str]", failed: int) -> str:
@@ -310,10 +322,20 @@ class ScreenshotHandler(FileSystemEventHandler):
         self.failed = 0
 
     def on_created(self, event):
+        if not event.is_directory:
+            self._handle(Path(event.src_path))
+
+    def on_moved(self, event):
+        # macOS saves a screenshot as a hidden ".Screenshot ….png" and then
+        # renames it into place, so the visible file only ever shows up here
         if event.is_directory:
             return
-        path = Path(event.src_path)
-        if not is_image(path):
+        path = Path(event.dest_path)
+        if path.parent.resolve() == WATCH_DIR.resolve():
+            self._handle(path)
+
+    def _handle(self, path: Path):
+        if not is_image(path) or not path.exists():
             return
         if path in self._processing:
             return
@@ -350,6 +372,7 @@ def watch(
     ),
 ):
     """Watch Desktop for new screenshots and organize them automatically"""
+    _require_watch_dir()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     if not check_ollama():
@@ -411,7 +434,14 @@ def process(
 @app.command()
 def status():
     """Check Ollama and show configuration"""
-    ollama_ok = check_ollama()
+    models = ollama_models()
+    ollama_ok = models is not None
+    if not ollama_ok:
+        ollama_status = "[red]✗ Not running[/]"
+    elif any(MODEL in m for m in models):
+        ollama_status = "[green]✓ Running[/]"
+    else:
+        ollama_status = f"[yellow]✓ Running, but {MODEL} isn't pulled — ollama pull {MODEL}[/]"
 
     table = Table(box=box.ROUNDED, title="SS Agent", title_style="bold cyan")
     table.add_column("Setting", style="cyan")
@@ -420,20 +450,12 @@ def status():
     table.add_row("Output dir", str(OUTPUT_DIR))
     table.add_row("Ollama", OLLAMA_HOST)
     table.add_row("Model", MODEL)
-    table.add_row(
-        "Ollama status",
-        "[green]✓ Running[/]" if ollama_ok else "[red]✗ Not running[/]",
-    )
+    table.add_row("Ollama status", ollama_status)
 
     console.print(table)
 
-    if ollama_ok:
-        try:
-            r = httpx.get(f"{OLLAMA_HOST}/api/tags", timeout=5)
-            models = [m["name"] for m in r.json().get("models", [])]
-            console.print(f"\n[bold]Models:[/] {', '.join(models)}")
-        except Exception:
-            pass
+    if models:
+        console.print(f"\n[bold]Models:[/] {', '.join(models)}")
 
 
 def _summary_table(counts: "Counter[str]", failed: int) -> Table:
@@ -485,9 +507,10 @@ def catchup(
         )
         raise typer.Exit(1)
 
+    _require_watch_dir()
     files = _collect(all_images)
     if not files:
-        console.print("[yellow]No screenshots found on Desktop.[/]")
+        console.print(f"[yellow]No screenshots found in {WATCH_DIR}.[/]")
         return
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)

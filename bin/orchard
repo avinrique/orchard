@@ -3,7 +3,7 @@
 #   orchard                 list tools and whether they're installed
 #   orchard <tool> [args]   run a tool (orchard mem relief, orchard disk junk)
 #   orchard doctor          check dependencies
-#   orchard update          git pull + refresh installs
+#   orchard update [tools]  git pull + refresh installs (same args as install.sh)
 set -e
 self="$0"
 while [ -L "$self" ]; do
@@ -27,14 +27,43 @@ ss:sort screenshots with a local vision model
 tts:offline text-to-speech (Kokoro)
 stt:offline speech-to-text (faster-whisper)
 speak:type lines, hear them (macOS say)
+cctok:Claude Code token usage — per project, session, statusline
 term:local terminal agent on Ollama"
+
+# state <name> — own: the command on PATH is orchard's · other: a different
+# command has that name · none: nothing does
+state() {
+  p="$(command -v "$1" 2>/dev/null)" || { echo none; return; }
+  case "$p" in /*) ;; *) echo other; return ;; esac   # alias or shell function
+  while [ -L "$p" ]; do
+    l="$(readlink "$p")"
+    case "$l" in /*) p="$l" ;; *) p="$(dirname "$p")/$l" ;; esac
+  done
+  p="$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)/$(basename "$p")"
+  case "$p" in
+    "$(cd "$ROOT" && pwd -P)"/*) echo own ;;
+    */the-term/*) [ "$1" = term ] && echo own || echo other ;;   # uv tool
+    *) echo other ;;
+  esac
+}
 
 list() {
   printf "\n  ${B}orchard${N} ${D}· mac dev toolkit · %s${N}\n\n" "$ROOT"
-  echo "$TOOLS" | while IFS=: read -r name desc; do
-    if command -v "$name" >/dev/null 2>&1; then mark="${G}●${N}"; else mark="${D}○${N}"; fi
+  shadowed=0
+  while IFS=: read -r name desc; do
+    case "$(state "$name")" in
+      own)   mark="${G}●${N}" ;;
+      other) mark="${Y}◐${N}"; shadowed=1 ;;
+      *)     mark="${D}○${N}" ;;
+    esac
     printf "   %s %-10s ${D}%s${N}\n" "$mark" "$name" "$desc"
-  done
+  done <<EOF
+$TOOLS
+EOF
+  if [ "$shadowed" = 1 ]; then
+    printf "\n  ${Y}◐${N} ${D}a different command with this name comes first on your PATH;${N}\n"
+    printf "    ${D}orchard <tool> still runs orchard's · FORCE=1 %s/install.sh <tool> replaces it${N}\n" "$ROOT"
+  fi
   printf "\n  ${D}orchard <tool> …   orchard doctor   orchard update   %s/install.sh [tool]${N}\n\n" "$ROOT"
 }
 
@@ -52,7 +81,7 @@ doctor() {
     if [ -x "$ROOT/tools/$venv/.venv/bin/python" ]; then
       printf "   ${G}✓${N} %-8s ${D}venv ready${N}\n" "$venv"
     else
-      printf "   ${Y}○${N} %-8s ${D}not set up — ./install.sh %s${N}\n" "$venv" "$venv"
+      printf "   ${Y}○${N} %-8s ${D}not set up — %s/install.sh %s${N}\n" "$venv" "$ROOT" "$venv"
     fi
   done
   echo
@@ -63,13 +92,16 @@ cmd="${1:-}"
 case "$cmd" in
   ""|list|-h|--help|help) list ;;
   doctor)   doctor ;;
-  update)   git -C "$ROOT" pull --ff-only && exec "$ROOT/install.sh" ;;
+  update)   git -C "$ROOT" pull --ff-only && exec "$ROOT/install.sh" "$@" ;;
   install)  exec "$ROOT/install.sh" "$@" ;;
   mem|memory|memscope) exec "$ROOT/tools/memscope/memscope.py" "$@" ;;
   disk|diskscope)      exec "$ROOT/tools/diskscope/diskscope.py" "$@" ;;
   dev)      exec "$ROOT/tools/dev/dev.sh" "$@" ;;
   speak)    exec "$ROOT/tools/voice/speak" "$@" ;;
+  cctok|tokens) exec "$ROOT/tools/cctok/cctok" "$@" ;;
   mdv|ss|tts|stt) exec "$ROOT/bin/$cmd" "$@" ;;
-  term)     exec term "$@" ;;
+  term)     command -v term >/dev/null 2>&1 || {
+              printf "orchard: term isn't installed — run: %s/install.sh term\n" "$ROOT" >&2; exit 1; }
+            exec term "$@" ;;
   *) printf "orchard: unknown command '%s'\n" "$cmd" >&2; list; exit 2 ;;
 esac

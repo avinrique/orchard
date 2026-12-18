@@ -111,20 +111,19 @@ python3 main.py process <file>      # handle one specific image
 
 ### Configuration
 
-Paths and host are constants at the top of `main.py`. The model is the one knob
-exposed via the environment:
+Everything is set through the environment:
 
 ```bash
 SS_MODEL=moondream python3 main.py watch   # smaller and faster
 SS_MODEL=llava:13b  python3 main.py watch  # slower and more accurate
 ```
 
-| Setting | Default |
-| --- | --- |
-| Watch directory | `~/Desktop` |
-| Output directory | `~/Screenshots` |
-| Ollama host | `http://localhost:11434` |
-| Model | `llava:7b` (override with `SS_MODEL`) |
+| Setting | Variable | Default |
+| --- | --- | --- |
+| Watch directory | `SS_WATCH_DIR` | `~/Desktop` |
+| Output directory | `SS_OUTPUT_DIR` | `~/Screenshots` |
+| Ollama host | `OLLAMA_HOST` | `http://localhost:11434` |
+| Model | `SS_MODEL` | `llava:7b` |
 
 ## Performance
 

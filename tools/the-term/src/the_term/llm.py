@@ -222,11 +222,15 @@ class LLM:
     # ------------------------------------------------------------------
     # Vision
     # ------------------------------------------------------------------
-    def vision(self, image_path: str, prompt: str) -> str:
-        """Describe/answer about an image using the vision model (unloads after)."""
+    def vision(self, image_path: str, prompt: str, model: str | None = None) -> str:
+        """Describe/answer about an image using the vision model (unloads after).
+
+        ``model`` overrides cfg.vision_model — used by OCR, where a
+        transcription-strong VLM can be pinned separately (cfg.ocr_model).
+        """
         try:
             resp = self.client.chat(
-                model=self.cfg.vision_model,
+                model=model or self.cfg.vision_model,
                 messages=[{"role": "user", "content": prompt, "images": [image_path]}],
                 stream=False,
                 options={"temperature": 0.2, "num_ctx": self.cfg.num_ctx},

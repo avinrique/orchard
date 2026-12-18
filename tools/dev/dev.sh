@@ -1649,6 +1649,7 @@ _PROJ_BACK_DIR=""
 menu_projects() {
     _menu_loading "📂 Projects"
     _PROJ_BACK="" _PROJ_BACK_NAME="" _PROJ_BACK_DIR=""
+    _tok_load
     local -a clabels=() chints=() cdirs=()
     local other_count=0
 
@@ -1671,10 +1672,11 @@ menu_projects() {
             local repo_count=$REPLY
             cdirs+=("$dir")
             clabels+=("${name}/")
+            _tok_badge "$dir"
             if [ "$repo_count" -eq 0 ]; then
-                chints+=("${DIM}empty${NC}")
+                chints+=("${DIM}empty${NC}$REPLY")
             else
-                chints+=("${CYAN}${repo_count}${NC} repos")
+                chints+=("${CYAN}${repo_count}${NC} repos$REPLY")
             fi
         elif [ -d "$dir/.git" ]; then
             # Has .git — check if it also contains sub-repos
@@ -1685,7 +1687,8 @@ menu_projects() {
                 local total=$((sub_repos + 1))
                 cdirs+=("$dir")
                 clabels+=("${name}/")
-                chints+=("${CYAN}${total}${NC} repos  ${DIM}(incl. root)${NC}")
+                _tok_badge "$dir"
+                chints+=("${CYAN}${total}${NC} repos  ${DIM}(incl. root)${NC}$REPLY")
             else
                 # Regular repo at root level
                 other_count=$((other_count + 1))
@@ -1726,6 +1729,7 @@ menu_projects() {
 
 menu_project_recent() {
     _menu_loading "⏱ Recent"
+    _tok_load
     local -a plabels=() phints=() pdirs=()
 
     while IFS= read -r dir; do
@@ -1735,7 +1739,8 @@ menu_project_recent() {
         pdirs+=("$dir")
         plabels+=("$name")
         _cached "hint:$dir" 30 "repo_hint ${(q)dir}"
-        phints+=("$REPLY")
+        local _h=$REPLY; _tok_badge "$dir"
+        phints+=("$_h$REPLY")
     done < "$DEV_RECENT"
 
     if [ ${#plabels[@]} -eq 0 ]; then
@@ -1761,6 +1766,7 @@ menu_project_recent() {
 menu_project_category() {
     local cat_name="$1" cat_dir="$2"
     _menu_loading "📂 ${cat_name}"
+    _tok_load
 
     local -a plabels=() phints=() pdirs=()
 
@@ -1775,7 +1781,8 @@ menu_project_category() {
             pdirs+=("$dir")
             plabels+=("$name")
             _cached "hint:$dir" 30 "repo_hint ${(q)dir}"
-            phints+=("$REPLY")
+            local _h=$REPLY; _tok_badge "$dir"
+            phints+=("$_h$REPLY")
         done
     else
         # If the category dir itself is a repo, include it
@@ -1783,7 +1790,8 @@ menu_project_category() {
             pdirs+=("$cat_dir")
             plabels+=("$(basename $cat_dir)  ${DIM}(root)${NC}")
             _cached "hint:$cat_dir" 30 "repo_hint ${(q)cat_dir}"
-            phints+=("$REPLY")
+            local _h=$REPLY; _tok_badge "$cat_dir"
+            phints+=("$_h$REPLY")
         fi
 
         # Find repos inside this category (1-2 levels deep)
@@ -1797,7 +1805,8 @@ menu_project_category() {
             pdirs+=("$dir")
             plabels+=("$rel")
             _cached "hint:$dir" 30 "repo_hint ${(q)dir}"
-            phints+=("$REPLY")
+            local _h=$REPLY; _tok_badge "$dir"
+            phints+=("$_h$REPLY")
         done <<< "$_cat_gitdirs"
     fi
 
@@ -2482,6 +2491,9 @@ cli_help() {
     echo "  ${GREEN}dev system live${NC}             Live system monitor (refreshes every 2s)"
     echo "  ${GREEN}dev top${NC}                     Live process monitor (mini htop)"
     echo "  ${GREEN}dev disk${NC}                    Disk usage dashboard"
+    echo "  ${GREEN}dev tokens [today|7d]${NC}       Claude Code tokens per folder (tree)"
+    echo "  ${GREEN}dev tokens list${NC}             Flat per-project table"
+    echo "  ${GREEN}dev tokens sessions|now|limits${NC}  Per session · live · limit hits"
     echo "  ${GREEN}dev ip${NC}                      Network info (local/public IP, WiFi, Tailscale)"
     echo "  ${GREEN}dev docker stats${NC}            Container CPU/memory usage"
     echo ""
@@ -2552,7 +2564,10 @@ menu_main() {
     _cached mm_ollama 15 "find ${(q)HOME}/.ollama/models/manifests -type f 2>/dev/null | wc -l | tr -d ' '"
     local ollama_n=$REPLY
 
-    local labels="Services|Ports|Cloud|Projects|Tools|Ollama|Inventory|Network|System|Disk|n8n|Doctor|Info|Help"
+    _cached mm_tokens 60 "${(q)_CCTOK} summary --cached"
+    local tok_hint=$REPLY
+
+    local labels="Services|Ports|Cloud|Projects|Tools|Ollama|Inventory|Network|System|Disk|Claude Tokens|n8n|Doctor|Info|Help"
     local hints=""
     hints+="${svc_hint}|"
     hints+="${CYAN}${port_count}${NC} active ports  ${DIM}(interactive kill)${NC}|"
@@ -2564,6 +2579,8 @@ menu_main() {
     hints+="${DIM}IP, WiFi, Tailscale, connections${NC}|"
     hints+="${DIM}CPU, RAM, disk (live monitor)${NC}|"
     hints+="${DIM}What's using your storage${NC}|"
+    if [ -n "$tok_hint" ]; then hints+="${CYAN}${tok_hint%% *}${NC} ${DIM}${tok_hint#* }${NC}|"
+    else hints+="${DIM}Claude Code tokens per project${NC}|"; fi
     hints+="$(dot $n8n_st) ${DIM}workflows · logs · browser${NC}|"
     hints+="${DIM}Health check all tools${NC}|"
     hints+="${DIM}Full JSON env snapshot${NC}|"
@@ -2582,10 +2599,11 @@ menu_main() {
         8)  menu_network ;;
         9)  cli_system live; menu_main ;;
         10) menu_disk ;;
-        11) menu_n8n ;;
-        12) clear; cli_doctor; echo "  ${DIM}Press any key...${NC}"; read -rsk1; menu_main ;;
-        13) show_info tui; menu_main ;;
-        14) clear; cli_help; echo "  ${DIM}Press any key...${NC}"; read -rsk1; menu_main ;;
+        11) menu_tokens ;;
+        12) menu_n8n ;;
+        13) clear; cli_doctor; echo "  ${DIM}Press any key...${NC}"; read -rsk1; menu_main ;;
+        14) show_info tui; menu_main ;;
+        15) clear; cli_help; echo "  ${DIM}Press any key...${NC}"; read -rsk1; menu_main ;;
         q)  clear; return ;;
     esac
 }
@@ -3348,6 +3366,81 @@ cli_disk() {
     echo ""
 
     rm -rf "$tmpdir"
+}
+
+# ───────────────────────────────────────────────
+#  Claude Code tokens — wrapper over cctok, which sums the usage blocks
+#  in ~/.claude/projects transcripts (cache: ~/.claude/token-usage)
+# ───────────────────────────────────────────────
+_CCTOK="${commands[cctok]:-$HOME/.local/bin/cctok}"
+
+cli_tokens() {
+    if [ ! -x "$_CCTOK" ]; then
+        echo ""; echo "  ${RED}cctok not found${NC} ${DIM}(expected at ~/.local/bin/cctok)${NC}"; echo ""
+        return 1
+    fi
+    local -a args
+    case "$1" in
+        ""|all|tree)         args=(tree) ;;
+        today|[0-9]*[mhdw])  args=(tree --since "$1") ;;
+        list|flat)           args=(projects "${@:2}") ;;
+        *)                   args=("$@") ;;
+    esac
+    echo ""
+    # indent like the rest of dev; keep colors when dev itself is colored
+    if [ -n "$NC" ]; then FORCE_COLOR=1 "$_CCTOK" "${args[@]}" | sed 's/^/  /'
+    else "$_CCTOK" "${args[@]}" | sed 's/^/  /'; fi
+    echo ""
+}
+
+_tokens_page() {
+    clear; cli_tokens "$@"
+    echo "  ${DIM}Press any key...${NC}"; read -rsk1
+    _cache_clear mm_tokens
+    menu_tokens
+}
+
+# Per-folder totals for the Projects menus: _tok_load once per render,
+# then _tok_badge <dir> → REPLY ("" when the folder has no Claude usage)
+typeset -gA _TOK
+_tok_load() {
+    _TOK=()
+    [ -x "$_CCTOK" ] || return
+    _cached tok_folders 60 "${(q)_CCTOK} folders --cached"
+    local p v
+    while IFS=$'\t' read -r p v; do [ -n "$p" ] && _TOK[$p]="$v"; done <<< "$REPLY"
+}
+_tok_badge() {
+    local v="${_TOK[${1%/}]}"
+    REPLY=""
+    [ -n "$v" ] && REPLY="  ${DIM}·${NC} ${YELLOW}${v}${NC} ${DIM}tok${NC}"
+}
+
+menu_tokens() {
+    _cached mm_tokens 60 "${(q)_CCTOK} summary --cached"
+    local labels="Folder tree|Today|Last 7 days|Flat list|Sessions|Live now|Limit hits|Ended sessions"
+    local hints="${DIM}Every folder, subfolders rolled into parents${NC}|"
+    hints+="${DIM}Folder tree, since midnight${NC}|"
+    hints+="${DIM}Folder tree, last 7 days${NC}|"
+    hints+="${DIM}One row per project · input / cache / output split${NC}|"
+    hints+="${DIM}Recent sessions · length · subagents · status${NC}|"
+    hints+="${DIM}Sessions active in the last 15 min${NC}|"
+    hints+="${DIM}Each session/weekly limit + tokens burned before it${NC}|"
+    hints+="${DIM}Sessions as they ended (exit / clear / logout)${NC}"
+
+    menu "🪙 Claude Tokens  ${DIM}${REPLY}${NC}" "$labels" "$hints"
+
+    case $SELECTED in
+        1) _tokens_page ;;
+        2) _tokens_page today ;;
+        3) _tokens_page 7d ;;
+        4) _tokens_page list ;;
+        5) _tokens_page sessions -n 30 ;;
+        6) _tokens_page now ;;
+        7) _tokens_page limits ;;
+        8) _tokens_page log ;;
+        q) menu_main ;;
+    esac
 }
 
 menu_disk() {
@@ -4586,6 +4679,7 @@ case $1 in
     update-all) cli_update_all ;;
     top)    cli_top ;;
     disk)   cli_disk ;;
+    tokens|tok) cli_tokens "${@:2}" ;;
     init)   cli_init "$2" "$3" ;;
     deploy) cli_deploy "$2" ;;
     env)    cli_env "$2" "$3" ;;
@@ -4600,6 +4694,7 @@ case $1 in
     "")
         # Warm slow network caches in the background while the user navigates
         _prewarm_net >/dev/null 2>&1 &!
+        [ -x "$_CCTOK" ] && { "$_CCTOK" refresh >/dev/null 2>&1 &! }
         menu_main
         ;;
     *)

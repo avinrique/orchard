@@ -30,14 +30,19 @@ const PROJECTS_DIR = resolve(config.projects_dir) || join(HOME, "projects");
 const DEVTOOLS = resolve(config.devtools_path) || join(__dirname_dev, "devtools.json");
 const CLOUD_DIR = resolve(config.cloud_dir) || join(HOME, "cloud");
 
-// Find dev CLI
-let DEV = "";
-try { DEV = execSync("which dev", { encoding: "utf-8", timeout: 3000 }).trim(); } catch {}
-if (!DEV) DEV = join(HOME, ".local", "bin", "dev");
+// Find dev CLI — prefer the dev.sh this server ships next to, so the tools
+// always drive the matching CLI (a `dev` on PATH may be another/older copy,
+// and a GUI-launched host has no `dev` on PATH at all).
+let DEV = join(__dirname_dev, "dev.sh");
+if (!existsSync(DEV)) {
+  DEV = "";
+  try { DEV = execSync("which dev", { encoding: "utf-8", timeout: 3000 }).trim(); } catch {}
+  if (!DEV) DEV = join(HOME, ".local", "bin", "dev");
+}
 
-// Service names from config
+// Service names from config (defaults mirror dev.sh's built-in services + ports)
 const services = config.services || [
-  { name: "docker" }, { name: "ollama" }, { name: "mongodb" }, { name: "n8n" }
+  { name: "docker" }, { name: "ollama", port: "11434" }, { name: "mongodb", port: "27017" }, { name: "n8n", port: "5678" }
 ];
 const SERVICE_NAMES = services.map((s) => s.name);
 
@@ -87,8 +92,8 @@ const runPy = (program, extraEnv = {}, timeout = 15000) => {
   }
 };
 
-const dev = (args, timeout = 15000) => run(`${DEV} ${args}`, timeout);
-const devR = (args, timeout = 15000) => runR(`${DEV} ${args}`, timeout);
+const dev = (args, timeout = 15000) => run(`${esc(DEV)} ${args}`, timeout);
+const devR = (args, timeout = 15000) => runR(`${esc(DEV)} ${args}`, timeout);
 const text = (t) => ({ content: [{ type: "text", text: t }] });
 // Like text(), but flags a non-zero exit as an MCP error (isError) so the host
 // can tell a failed mutation (e.g. a `dev stop` that didn't take) from success.
@@ -220,6 +225,7 @@ import subprocess, json, re, os
 lines = subprocess.check_output(['lsof','-iTCP','-sTCP:LISTEN','-nP'], text=True, stderr=subprocess.DEVNULL).strip().split('\\n')[1:]
 known = json.loads(os.environ.get('DEV_KNOWN_PORTS', '{}'))
 ports = []
+seen = set()  # dual-stack (IPv4+IPv6) listeners show up twice: same pid+port
 for line in lines:
     if not line: continue
     parts = line.split()
@@ -229,6 +235,8 @@ for line in lines:
     m = re.search(r':(\\d+)$', addr)
     if not m: continue
     port = int(m.group(1))
+    if (pid, port) in seen: continue
+    seen.add((pid, port))
     identity = known.get(str(port), proc)
     proj_path = None
     if str(port) not in known:

@@ -51,16 +51,19 @@ def main():
         audio = tmp.name
     elif a.audio:
         audio = a.audio
+        if not os.path.isfile(audio):
+            p.error(f"no such file: {audio}")
     else:
         p.error("give an audio file or use --mic")
 
-    from faster_whisper import WhisperModel
-    model = WhisperModel(a.model, device="cpu", compute_type="int8")
-    segments, info = model.transcribe(audio, beam_size=5, language=a.lang)
-    segs = list(segments)
-
-    if tmp:
-        os.unlink(tmp.name)
+    try:
+        from faster_whisper import WhisperModel
+        model = WhisperModel(a.model, device="cpu", compute_type="int8")
+        segments, info = model.transcribe(audio, beam_size=5, language=a.lang)
+        segs = list(segments)
+    finally:
+        if tmp:
+            os.unlink(tmp.name)
 
     if a.json:
         out = {

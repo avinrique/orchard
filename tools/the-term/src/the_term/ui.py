@@ -211,6 +211,27 @@ class UI:
         elif event == "vision":
             self.console.print(f"[dim]👁  looking at {data['path']}…[/]")
             self.spin("loading vision model…")
+        elif event == "docs_search":
+            where = f" in {data['document']}" if data.get("document") else ""
+            self.console.print(
+                f"[dim]📄 documents: “{data['query']}”{where} → "
+                f"{data['hits']} passage(s)[/]"
+            )
+        elif event == "docs_ingest_start":
+            self.console.print(f"[dim]📄 ingesting {data['path']}…[/]")
+            self.spin("reading document…")
+        elif event == "docs_progress":
+            note = data.get("note")
+            total = data.get("total") or 0
+            self.spin(f"{note or 'page'} ({data.get('done', 0)}/{total})")
+        elif event == "docs_ingest_done":
+            if data.get("error"):
+                self.console.print(f"[red]📄 {data.get('name', '?')}:[/] {data['error']}")
+            elif not data.get("skipped"):
+                self.console.print(
+                    f"[green]📄 ingested[/] {data.get('name')} "
+                    f"[dim]({data.get('pages', 0)} page(s) → "
+                    f"{data.get('chunks', 0)} chunks · {data.get('method', 'text')})[/]")
         elif event == "memory_search":
             self.console.print(
                 f"[dim]🧠 memory: “{data['query']}” → {data['hits']} match(es)[/]"

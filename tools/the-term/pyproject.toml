@@ -13,6 +13,8 @@ dependencies = [
     "numpy>=2.5.1",
     "ollama>=0.6.2",
     "prompt-toolkit>=3.0.52",
+    # PDF text layer + page rasterising for OCR (pure wheel, no system deps)
+    "pypdfium2>=4.30.0",
     "rich>=15.0.0",
     "textual>=8.2.8",
 ]

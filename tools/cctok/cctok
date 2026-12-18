@@ -1,0 +1,688 @@
+#!/usr/bin/env python3
+"""cctok — token usage for every Claude Code project and session.
+
+Reads the transcripts Claude Code already writes to ~/.claude/projects/
+(every assistant reply carries a `usage` block) and adds them up.
+
+  cctok                      projects, all time
+  cctok --since 7d           projects, last 7 days (also: 24h, 30m, today)
+  cctok tree [--since 7d]    every folder under ~, subfolders rolled into parents
+  cctok folders [--cached]   path<TAB>total per folder (used by `dev`)
+  cctok sessions [text]      recent sessions (filter by project path / title)
+  cctok session <id>         one session in detail (id prefix is enough)
+  cctok agents <id>          that session's subagents: tokens, turns, start/avg/peak context, images read
+  cctok now                  sessions active in the last 15 minutes
+  cctok limits               every time you hit a session/weekly limit + what you burned before it
+  cctok statusline           Claude Code statusLine command (reads its JSON on stdin)
+  cctok summary [--cached]   one-line total (used by `dev`)
+  cctok log                  sessions as they ended (written by the SessionEnd hook)
+  cctok hook                 SessionEnd hook entry point (reads hook JSON on stdin)
+  cctok setup [--force]      add the statusline + SessionEnd hook to ~/.claude/settings.json
+  cctok setup --remove       take them out again
+"""
+import json, os, sys, time, re
+from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from datetime import datetime, timedelta
+
+HOME = os.path.expanduser("~")
+CLAUDE_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+PROJECTS = os.path.join(CLAUDE_DIR, "projects")
+DATA = os.path.join(CLAUDE_DIR, "token-usage")
+CACHE = os.path.join(DATA, "cache.json")
+ENDLOG = os.path.join(DATA, "sessions.jsonl")
+CACHE_VERSION = 2
+
+TTY = (sys.stdout.isatty() or os.environ.get("FORCE_COLOR")) and not os.environ.get("NO_COLOR")
+def c(code, s): return f"\033[{code}m{s}\033[0m" if TTY else str(s)
+dim = lambda s: c("2", s); bold = lambda s: c("1", s)
+red = lambda s: c("31", s); green = lambda s: c("32", s)
+yellow = lambda s: c("33", s); cyan = lambda s: c("36", s)
+
+# ---------------------------------------------------------------- parsing
+
+def iso(ts):
+    try: return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except Exception: return None
+
+def parse_file(path, start=0, out=None):
+    """One transcript -> summary + per-message usage records.
+    With start/out it resumes from byte offset `start` (the statusline reads only new lines)."""
+    rel = os.path.relpath(path, PROJECTS).split(os.sep)
+    is_sub = "subagents" in rel
+    session = rel[1] if is_sub else os.path.splitext(rel[-1])[0]
+    if out is None:
+        out = {"project_dir": rel[0], "session": session, "sub": is_sub,
+               "cwd": None, "title": None, "first": None, "last": None,
+               "msgs": {}, "limits": [], "errors": 0}
+    out["off"] = start
+    try:
+        f = open(path, "rb")
+    except OSError:
+        return path, out
+    with f:
+        f.seek(start)
+        for line in f:
+            if not line.endswith(b"\n"): break  # still being written; pick it up next time
+            out["off"] += len(line)
+            if not (b'"usage"' in line or b'"ai-title"' in line or b'"isApiErrorMessage"' in line
+                    or (out["cwd"] is None and b'"cwd"' in line)):
+                continue
+            try: d = json.loads(line)
+            except Exception: continue
+            t = d.get("type")
+            if out["cwd"] is None and d.get("cwd"): out["cwd"] = d["cwd"]
+            if t == "ai-title":
+                out["title"] = d.get("aiTitle") or out["title"]; continue
+            if t != "assistant": continue
+            ts = iso(d.get("timestamp", "")) if d.get("timestamp") else None
+            if ts:
+                out["first"] = ts if out["first"] is None else min(out["first"], ts)
+                out["last"] = ts if out["last"] is None else max(out["last"], ts)
+            m = d.get("message") or {}
+            if d.get("isApiErrorMessage"):
+                if d.get("error") == "rate_limit":
+                    txt = "".join(b.get("text", "") for b in m.get("content") or [] if isinstance(b, dict))
+                    out["limits"].append([ts, txt.strip()[:120]])
+                else:
+                    out["errors"] += 1
+                continue
+            u = m.get("usage")
+            if not u or m.get("model") == "<synthetic>": continue
+            mid = m.get("id") or d.get("requestId") or d.get("uuid")
+            rec = [ts, m.get("model") or "?", u.get("input_tokens") or 0,
+                   u.get("cache_creation_input_tokens") or 0,
+                   u.get("cache_read_input_tokens") or 0, u.get("output_tokens") or 0]
+            prev = out["msgs"].get(mid)
+            if prev:  # one reply is logged once per content block; keep the largest counts
+                rec = [prev[0] or rec[0], rec[1]] + [max(a, b) for a, b in zip(prev[2:], rec[2:])]
+            out["msgs"][mid] = rec
+    return path, out
+
+def all_transcripts():
+    for root, _, files in os.walk(PROJECTS):
+        for fn in files:
+            if fn.endswith(".jsonl"):
+                yield os.path.join(root, fn)
+
+def load(quiet=False, scan=True):
+    try:
+        cache = json.load(open(CACHE))
+        if cache.get("v") != CACHE_VERSION: cache = {}
+    except Exception:
+        cache = {}
+    files = cache.get("files", {})
+    if not scan: return files
+    todo, seen = [], set()
+    for p in all_transcripts():
+        seen.add(p)
+        try: st = os.stat(p)
+        except OSError: continue
+        key = [st.st_size, int(st.st_mtime)]
+        if files.get(p, {}).get("key") != key:
+            todo.append((p, key))
+    for p in list(files):
+        if p not in seen: del files[p]
+    if todo:
+        if not quiet and len(todo) > 20 and sys.stderr.isatty():
+            print(dim(f"scanning {len(todo)} transcripts…"), file=sys.stderr)
+        keys = dict(todo)
+        if len(todo) > 8:
+            with ProcessPoolExecutor() as ex:
+                results = list(ex.map(parse_file, [p for p, _ in todo], chunksize=4))
+        else:
+            results = [parse_file(p) for p, _ in todo]
+        for p, s in results:
+            s["key"] = keys[p]; files[p] = s
+        os.makedirs(DATA, exist_ok=True)
+        tmp = CACHE + ".tmp"
+        json.dump({"v": CACHE_VERSION, "files": files}, open(tmp, "w"), separators=(",", ":"))
+        os.replace(tmp, CACHE)
+        write_summary(files)
+    return files
+
+SUMMARY = os.path.join(DATA, "summary.json")
+LIVE = os.path.join(DATA, "live")
+
+def midnight():
+    return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+def write_summary(files):
+    """Small file the statusline reads instead of the 5MB cache: folder totals + per-session shares."""
+    m = midnight()
+    sessions = build(files)
+    today = build(files, m)
+    out = {"at": time.time(), "midnight": m,
+           "folders": {p: f["tot"].total for p, f in folder_totals(sessions).items()},
+           "sessions": {k: [S.get("cwd"), S["tot"].total, today[k]["tot"].total if k in today else 0]
+                        for k, S in sessions.items()},
+           "today": sum(S["tot"].total for S in today.values())}
+    tmp = SUMMARY + ".tmp"
+    json.dump(out, open(tmp, "w"), separators=(",", ":"))
+    os.replace(tmp, SUMMARY)
+
+# ---------------------------------------------------------------- model
+
+class Tot:
+    __slots__ = ("inp", "cw", "cr", "out", "n")
+    def __init__(self): self.inp = self.cw = self.cr = self.out = self.n = 0
+    def add(self, r):
+        self.inp += r[2]; self.cw += r[3]; self.cr += r[4]; self.out += r[5]; self.n += 1
+    @property
+    def total(self): return self.inp + self.cw + self.cr + self.out
+
+def build(files, since=None, until=None):
+    """-> sessions dict keyed by session id, deduped across files."""
+    sessions = {}
+    seen = set()
+    # older files first so a message copied into a resumed/forked session counts once, where it began
+    for p, s in sorted(files.items(), key=lambda kv: kv[1].get("first") or 0):
+        sid = s["session"]
+        S = sessions.get(sid)
+        if S is None:
+            S = sessions[sid] = {"id": sid, "project_dir": s["project_dir"], "cwd": None, "title": None,
+                                 "first": None, "last": None, "main": Tot(), "agents": Tot(),
+                                 "models": defaultdict(Tot), "limits": [], "nagents": 0, "errors": 0}
+        if not s["sub"]:
+            S["cwd"] = s["cwd"] or S["cwd"]; S["title"] = s["title"] or S["title"]
+        else:
+            S["nagents"] += 1
+        S["cwd"] = S["cwd"] or s["cwd"]
+        S["errors"] += s.get("errors", 0)
+        S["limits"] += [l for l in s["limits"] if l[0] and (since is None or l[0] >= since)]
+        bucket = S["agents"] if s["sub"] else S["main"]
+        for mid, r in s["msgs"].items():
+            if mid in seen: continue
+            seen.add(mid)
+            ts = r[0]
+            if since and (ts is None or ts < since): continue
+            if until and ts and ts > until: continue
+            bucket.add(r); S["models"][r[1]].add(r)
+            if ts:
+                S["first"] = ts if S["first"] is None else min(S["first"], ts)
+                S["last"] = ts if S["last"] is None else max(S["last"], ts)
+    for S in sessions.values():
+        t = Tot()
+        for b in (S["main"], S["agents"]):
+            for k in Tot.__slots__: setattr(t, k, getattr(t, k) + getattr(b, k))
+        S["tot"] = t
+    return {k: v for k, v in sessions.items() if v["tot"].n or v["limits"]}
+
+def end_log():
+    out = {}
+    try:
+        for line in open(ENDLOG):
+            try: d = json.loads(line); out[d["session_id"]] = d
+            except Exception: pass
+    except OSError: pass
+    return out
+
+# ---------------------------------------------------------------- formatting
+
+def fmt(n):
+    n = float(n)
+    for unit, div in (("B", 1e9), ("M", 1e6), ("k", 1e3)):
+        if abs(n) >= div: return f"{n/div:.1f}{unit}" if n/div < 100 else f"{n/div:.0f}{unit}"
+    return f"{int(n)}"
+
+def when(ts):
+    if not ts: return "-"
+    d = datetime.fromtimestamp(ts); now = datetime.now()
+    if d.date() == now.date(): return d.strftime("today %H:%M")
+    if d.date() == (now - timedelta(days=1)).date(): return d.strftime("yday %H:%M")
+    return d.strftime("%d %b %H:%M")
+
+def dur(a, b):
+    if not a or not b: return "-"
+    m = int((b - a) / 60)
+    return f"{m}m" if m < 60 else f"{m//60}h{m%60:02d}m"
+
+def short_path(p):
+    if not p: return "?"
+    return "~" + p[len(HOME):] if p.startswith(HOME) else p
+
+def project_name(S):
+    if S.get("cwd"): return short_path(S["cwd"])
+    # Claude Code names project dirs after the path with / turned into -
+    enc, name = HOME.replace("/", "-"), S["project_dir"]
+    return "~" + name[len(enc):].replace("-", "/") if name.startswith(enc) else name.replace("-", "/")
+
+def vlen(s): return len(re.sub(r"\033\[[0-9;]*m", "", s))
+
+def table(rows, header, right=()):
+    widths = [max(vlen(str(r[i])) for r in rows + [header]) for i in range(len(header))]
+    def line(r, hdr=False):
+        cells = []
+        for i, v in enumerate(r):
+            v = str(v); pad = " " * (widths[i] - vlen(v))
+            cells.append(pad + v if i in right else v + pad)
+        s = "  ".join(cells)
+        return bold(s) if hdr else s
+    print(line(header, True))
+    for r in rows: print(line(r))
+
+def ellip(s, n):
+    s = s or ""
+    return s if len(s) <= n else s[:n-1] + "…"
+
+def status(S, ends, now):
+    e = ends.get(S["id"])
+    if S["last"] and now - S["last"] < 15 * 60 and not e: return green("live")
+    if S["limits"]: return red("limit")
+    if e: return {"prompt_input_exit": "exit", "clear": "clear", "logout": "logout",
+                  "other": "closed"}.get(e.get("reason"), e.get("reason") or "ended")
+    return dim("—")
+
+# ---------------------------------------------------------------- commands
+
+def parse_since(v):
+    if not v: return None
+    now = time.time()
+    if v == "today": return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    m = re.fullmatch(r"(\d+)([mhdw])", v)
+    if not m: sys.exit(f"bad --since {v!r} (use 30m, 5h, 7d, 2w, today)")
+    return now - int(m[1]) * {"m": 60, "h": 3600, "d": 86400, "w": 604800}[m[2]]
+
+def cmd_projects(sessions, since_label):
+    P = defaultdict(lambda: {"tot": Tot(), "n": 0, "last": None, "limits": 0})
+    for S in sessions.values():
+        p = P[project_name(S)]; t = S["tot"]
+        for k in Tot.__slots__: setattr(p["tot"], k, getattr(p["tot"], k) + getattr(t, k))
+        p["n"] += 1; p["limits"] += len(S["limits"])
+        p["last"] = max(p["last"] or 0, S["last"] or 0)
+    rows, grand = [], Tot()
+    for name, p in sorted(P.items(), key=lambda kv: -kv[1]["tot"].total):
+        t = p["tot"]
+        for k in Tot.__slots__: setattr(grand, k, getattr(grand, k) + getattr(t, k))
+        rows.append([ellip(name, 52), p["n"], fmt(t.inp), fmt(t.cw), fmt(t.cr), fmt(t.out),
+                     bold(fmt(t.total)), red(p["limits"]) if p["limits"] else dim(0), when(p["last"])])
+    if not rows: print("no usage found"); return
+    print(cyan(f"Claude Code tokens by project — {since_label}\n"))
+    table(rows, ["project", "sess", "input", "cache-w", "cache-r", "output", "TOTAL", "limits", "last active"],
+          right={1, 2, 3, 4, 5, 6, 7})
+    print(dim("─" * 40))
+    print(f"{bold('all projects')}: {bold(fmt(grand.total))} tokens · {fmt(grand.out)} output · "
+          f"{fmt(grand.inp + grand.cw)} fresh input · {fmt(grand.cr)} cache reads · {grand.n} replies")
+    print(dim("cache-r = context re-read from cache each turn (cheap, but it is most of the total)."))
+
+def folder_totals(sessions):
+    """Roll every session up into its folder and each parent folder (up to ~)."""
+    F = defaultdict(lambda: {"tot": Tot(), "n": 0, "own": 0, "last": 0})
+    for S in sessions.values():
+        cwd = (S.get("cwd") or "").rstrip("/") or "?"
+        path = cwd if cwd == HOME or cwd.startswith(HOME + "/") else "(outside ~)"
+        node, first = path, True
+        while True:
+            f = F[node]; t = S["tot"]
+            for k in Tot.__slots__: setattr(f["tot"], k, getattr(f["tot"], k) + getattr(t, k))
+            f["n"] += 1; f["own"] += first; f["last"] = max(f["last"], S["last"] or 0)
+            if node in (HOME, "(outside ~)"): break
+            node, first = os.path.dirname(node), False
+    return F
+
+def cmd_tree(sessions, since_label):
+    F = folder_totals(sessions)
+    if not F: print("no usage found"); return
+    kids = defaultdict(list)
+    for p in F:
+        if p not in (HOME, "(outside ~)"): kids[os.path.dirname(p)].append(p)
+    rows = []
+    def walk(p, depth, label):
+        # fold a chain of folders that only lead somewhere else: han/exam-duty-new
+        while not F[p]["own"] and len(kids[p]) == 1:
+            p = kids[p][0]; label += "/" + os.path.basename(p)
+        f = F[p]; t = f["tot"]
+        own = f" {dim('(' + str(f['own']) + ' here)')}" if f["own"] and kids[p] else ""
+        rows.append([("  " * depth) + (bold(label) if depth == 0 else label) + own, f["n"], fmt(t.out),
+                     bold(fmt(t.total)), when(f["last"])])
+        for k in sorted(kids[p], key=lambda k: -F[k]["tot"].total):
+            walk(k, depth + 1, os.path.basename(k))
+    walk(HOME, 0, "~")
+    if "(outside ~)" in F: walk("(outside ~)", 0, "(outside ~)")
+    print(cyan(f"Claude Code tokens by folder — {since_label}  (each folder includes its subfolders)\n"))
+    table(rows, ["folder", "sess", "output", "TOTAL", "last active"], right={1, 2, 3})
+
+def cmd_folders(sessions):
+    """path<TAB>total for every folder — read by `dev` to badge its project lists."""
+    for p, f in sorted(F.items()) if (F := folder_totals(sessions)) else []:
+        print(f"{p}\t{fmt(f['tot'].total)}")
+
+def cmd_sessions(sessions, filt, n, ends):
+    now = time.time()
+    L = [S for S in sessions.values()
+         if not filt or filt.lower() in (project_name(S) + " " + (S["title"] or "")).lower()]
+    L.sort(key=lambda S: -(S["last"] or 0))
+    rows = []
+    for S in L[:n]:
+        t = S["tot"]
+        rows.append([S["id"][:8], when(S["first"]), dur(S["first"], S["last"]), ellip(project_name(S), 34),
+                     ellip(S["title"] or "", 34), fmt(t.out), bold(fmt(t.total)),
+                     fmt(S["agents"].total) if S["agents"].n else dim("-"), status(S, ends, now)])
+    if not rows: print("no sessions"); return
+    table(rows, ["id", "started", "length", "project", "title", "output", "TOTAL", "agents", "status"],
+          right={2, 5, 6, 7})
+    if len(L) > n: print(dim(f"… {len(L) - n} more (use -n)"))
+
+def cmd_session(sessions, prefix, ends):
+    hits = [S for k, S in sessions.items() if k.startswith(prefix)]
+    if not hits: sys.exit(f"no session starting with {prefix}")
+    if len(hits) > 1: sys.exit("ambiguous: " + ", ".join(h["id"][:12] for h in hits[:8]))
+    S = hits[0]; t = S["tot"]
+    print(bold(S["title"] or "(untitled)"), dim(S["id"]))
+    print(f"project   {project_name(S)}")
+    print(f"time      {when(S['first'])} → {when(S['last'])}  ({dur(S['first'], S['last'])})   status: {status(S, ends, time.time())}")
+    e = ends.get(S["id"])
+    if e: print(f"ended     {e.get('reason')} at {when(e.get('ended'))}")
+    print()
+    rows = []
+    for label, b in (("main", S["main"]), (f"subagents ({S['nagents']})", S["agents"])):
+        if b.n: rows.append([label, b.n, fmt(b.inp), fmt(b.cw), fmt(b.cr), fmt(b.out), bold(fmt(b.total))])
+    rows.append([bold("total"), t.n, fmt(t.inp), fmt(t.cw), fmt(t.cr), fmt(t.out), bold(fmt(t.total))])
+    table(rows, ["", "replies", "input", "cache-w", "cache-r", "output", "TOTAL"], right={1, 2, 3, 4, 5, 6})
+    print()
+    rows = [[m, b.n, fmt(b.out), fmt(b.total)] for m, b in sorted(S["models"].items(), key=lambda kv: -kv[1].total)]
+    table(rows, ["model", "replies", "output", "TOTAL"], right={1, 2, 3})
+    if S["limits"]:
+        print("\n" + red("limit hits:"))
+        for ts, txt in S["limits"]: print(f"  {when(ts)}  {txt}")
+
+def cmd_agents(prefix):
+    """per subagent: a turn re-reads the whole context, so cost ≈ turns × avg context; peak shows how far it grew"""
+    import glob
+    dirs = [d for d in glob.glob(os.path.join(PROJECTS, "*", prefix + "*")) if os.path.isdir(os.path.join(d, "subagents"))]
+    if not dirs: sys.exit(f"no session starting with {prefix} that has subagents")
+    if len(dirs) > 1: sys.exit("ambiguous: " + ", ".join(os.path.basename(d)[:12] for d in dirs[:8]))
+    rows = []
+    for f in glob.glob(os.path.join(dirs[0], "subagents", "*.jsonl")):
+        usage = {}; imgs = 0
+        for line in open(f, errors="replace"):
+            try: j = json.loads(line)
+            except ValueError: continue
+            m = j.get("message") if isinstance(j.get("message"), dict) else {}
+            if j.get("type") == "assistant" and m.get("usage"): usage[m.get("id")] = m["usage"]
+            elif j.get("type") == "user" and isinstance(m.get("content"), list):
+                for b in m["content"]:
+                    if b.get("type") == "tool_result" and isinstance(b.get("content"), list):
+                        imgs += sum(1 for x in b["content"] if x.get("type") == "image")
+        ctx = [u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0) for u in usage.values()]
+        ctx = [x for x in ctx if x]  # limit-hit replies carry no usage
+        if not ctx: continue
+        total = sum(ctx) + sum(u.get("output_tokens", 0) for u in usage.values())
+        desc = ""
+        try: desc = json.load(open(f[:-6] + ".meta.json")).get("description", "")
+        except (OSError, ValueError): pass
+        rows.append((total, len(ctx), ctx[0], sum(ctx) // len(ctx), max(ctx), imgs, desc))
+    rows.sort(key=lambda r: -r[0])
+    print(bold(f"{len(rows)} subagents"), dim(os.path.basename(dirs[0])), f"· {fmt(sum(r[0] for r in rows))} tokens")
+    table([[bold(fmt(t)), n, fmt(s), fmt(a), fmt(p), i, ellip(d, 48)] for t, n, s, a, p, i, d in rows],
+          ["TOTAL", "turns", "start ctx", "avg ctx", "peak ctx", "images", "task"], right={0, 1, 2, 3, 4, 5})
+
+def cmd_now(sessions, ends):
+    now = time.time()
+    L = [S for S in sessions.values() if S["last"] and now - S["last"] < 15 * 60]
+    if not L: print("no session active in the last 15 minutes"); return
+    cmd_sessions({S["id"]: S for S in L}, None, 50, ends)
+
+def cmd_limits(files, n):
+    """Each limit hit, plus tokens used across ALL sessions in the window before it."""
+    msgs, seen = [], set()
+    for s in files.values():
+        for mid, r in s["msgs"].items():
+            if mid not in seen and r[0]: seen.add(mid); msgs.append(r)
+    msgs.sort(key=lambda r: r[0])
+    times = [r[0] for r in msgs]
+    import bisect
+    hits = []
+    for s in files.values():
+        for ts, txt in s["limits"]:
+            if ts: hits.append((ts, txt, s))
+    hits.sort(key=lambda h: h[0])
+    # the same limit shows up once per retry; keep the first per message text
+    first = {}
+    for ts, txt, s in hits:
+        k = re.sub(r"\s+", " ", txt)
+        if k not in first or ts - first[k][0] > 7 * 86400: first[k] = (ts, txt, s)
+    events = sorted(first.values(), key=lambda h: h[0])[-n:]
+    if not events: print("no limit hits found"); return
+    rows = []
+    for ts, txt, s in events:
+        weekly = "weekly" in txt.lower()
+        window = 7 * 86400 if weekly else 5 * 3600
+        lo, hi = bisect.bisect_left(times, ts - window), bisect.bisect_right(times, ts)
+        t = Tot()
+        for r in msgs[lo:hi]: t.add(r)
+        proj = short_path(s.get("cwd")) if s.get("cwd") else s["project_dir"]
+        rows.append([when(ts), "weekly" if weekly else "session", re.sub(r"\s*\(.*?\)", "", txt.split("·")[-1]).replace("resets ", "").strip(),
+                     fmt(t.out), bold(fmt(t.total)), t.n, ellip(proj, 40)])
+    print(cyan("Limit hits — tokens used across all projects in the window before each hit (5h session / 7d weekly)\n"))
+    table(rows, ["hit at", "limit", "resets", "output", "TOTAL", "replies", "hit in project"], right={3, 4, 5})
+
+def cmd_log(n):
+    try: lines = open(ENDLOG).read().splitlines()[-n:]
+    except OSError:
+        print("no sessions logged yet — run `cctok install-hook`, then end a session"); return
+    rows = []
+    for line in lines:
+        try: d = json.loads(line)
+        except Exception: continue
+        rows.append([when(d.get("ended")), d["session_id"][:8], d.get("reason", "?"),
+                     ellip(short_path(d.get("cwd")), 34), ellip(d.get("title") or "", 30),
+                     d.get("duration", "-"), fmt(d.get("output", 0)), bold(fmt(d.get("total", 0))),
+                     red("yes") if d.get("limit_hits") else dim("-")])
+    table(rows, ["ended", "id", "reason", "project", "title", "length", "output", "TOTAL", "limit"],
+          right={5, 6, 7})
+
+def cmd_hook():
+    """SessionEnd hook: write a summary line for the session that just ended."""
+    try: hook = json.load(sys.stdin)
+    except Exception: hook = {}
+    sid = hook.get("session_id")
+    if not sid: return
+    # read only this session's transcripts (main + subagents), not the whole cache
+    tp = hook.get("transcript_path") or ""
+    paths = [tp] if os.path.isfile(tp) else [p for p in all_transcripts() if sid in p]
+    subdir = os.path.join(os.path.dirname(tp), sid, "subagents") if tp else ""
+    if os.path.isdir(subdir):
+        paths += [os.path.join(subdir, f) for f in os.listdir(subdir) if f.endswith(".jsonl")]
+    S = build(dict(parse_file(p) for p in set(paths))).get(sid)
+    t = S["tot"] if S else Tot()
+    rec = {"session_id": sid, "ended": time.time(), "reason": hook.get("reason"),
+           "cwd": hook.get("cwd") or (S and S["cwd"]), "title": S and S["title"],
+           "started": S and S["first"], "duration": dur(S and S["first"], time.time()),
+           "input": t.inp, "cache_write": t.cw, "cache_read": t.cr, "output": t.out, "total": t.total,
+           "replies": t.n, "subagent_total": S["agents"].total if S else 0,
+           "limit_hits": len(S["limits"]) if S else 0}
+    os.makedirs(DATA, exist_ok=True)
+    with open(ENDLOG, "a") as f: f.write(json.dumps(rec) + "\n")
+
+def live_session(sid, tp):
+    """This session's totals, reading only bytes appended since the last call."""
+    files = [tp] if tp and os.path.isfile(tp) else []
+    sub = os.path.join(os.path.dirname(tp), sid, "subagents") if tp else ""
+    if os.path.isdir(sub):
+        files += [os.path.join(sub, f) for f in os.listdir(sub) if f.endswith(".jsonl")]
+    os.makedirs(LIVE, exist_ok=True)
+    state_path = os.path.join(LIVE, sid + ".json")
+    try: state = json.load(open(state_path))
+    except Exception: state = {}
+    def save():
+        tmp = state_path + ".tmp"
+        json.dump(state, open(tmp, "w"), separators=(",", ":"))
+        os.replace(tmp, state_path)
+    for p in files:
+        try: size = os.path.getsize(p)
+        except OSError: continue
+        st = state.get(p)
+        if st and st.get("off", 0) > size: st = None  # file was rewritten
+        if st and st.get("off") == size: continue
+        _, state[p] = parse_file(p, st["off"] if st else 0, st)
+        save()  # per file, so a run Claude Code cancels midway still keeps its progress
+    main, agents, m, today = Tot(), Tot(), midnight(), 0
+    for s in state.values():
+        for r in s["msgs"].values():
+            (agents if s["sub"] else main).add(r)
+            if r[0] and r[0] >= m: today += r[2] + r[3] + r[4] + r[5]
+    return main, agents, today
+
+def kick_refresh():
+    """Rebuild summary.json in the background (at most one at a time)."""
+    import subprocess
+    lock = os.path.join(DATA, "refresh.lock")
+    try:
+        if time.time() - os.path.getmtime(lock) < 300: return
+        os.remove(lock)
+    except OSError: pass
+    try: os.close(os.open(lock, os.O_CREAT | os.O_EXCL))
+    except OSError: return
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "refresh"], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+def cmd_statusline():
+    """Claude Code statusLine: session · context · project · today · plan limits."""
+    try: hook = json.load(sys.stdin)
+    except Exception: hook = {}
+    sid = hook.get("session_id") or ""
+    tp = hook.get("transcript_path") or ""
+    ws = hook.get("workspace") or {}
+    proj = (ws.get("project_dir") or hook.get("cwd") or os.getcwd()).rstrip("/")
+    main, agents, live_today = live_session(sid, tp) if sid else (Tot(), Tot(), 0)
+    live = main.total + agents.total
+
+    try: summ = json.load(open(SUMMARY))
+    except Exception: summ = {}
+    if not summ or time.time() - summ.get("at", 0) > 600 or summ.get("midnight") != midnight():
+        kick_refresh()
+    # cached totals already hold an older snapshot of this session: swap it for the live numbers
+    cwd, cached_total, cached_today = (summ.get("sessions", {}).get(sid) or [None, 0, 0])
+    proj_total = summ.get("folders", {}).get(proj, 0)
+    if cwd and (cwd == proj or cwd.startswith(proj + "/")): proj_total -= cached_total
+    proj_total += live
+    today = (summ.get("today", 0) - cached_today if summ.get("midnight") == midnight() else 0) + live_today
+
+    Y, D, R, G, N = "\033[33m", "\033[2m", "\033[31m", "\033[32m", "\033[0m"
+    sep = f" {D}│{N} "
+    def pct(v):
+        v = round(v)
+        return f"{R if v >= 80 else Y if v >= 50 else G}{v}%{N}"
+    parts = [f"{D}session{N} {Y}{fmt(live)}{N}"
+             + (f" {D}(agents {fmt(agents.total)}){N}" if agents.n else "")
+             + f" {D}· out{N} {fmt(main.out + agents.out)}"]
+    cw = hook.get("context_window") or {}
+    if cw.get("used_percentage") is not None:
+        parts.append(f"{D}ctx{N} {pct(cw['used_percentage'])}")
+    parts.append(f"{D}{os.path.basename(proj) or proj}{N} {Y}{fmt(proj_total)}{N}")
+    parts.append(f"{D}today{N} {Y}{fmt(today)}{N}")
+    rl = hook.get("rate_limits") or {}
+    lim = [f"{D}{k}{N} {pct(v['used_percentage'])}" for k, v in
+           (("5h", rl.get("five_hour") or {}), ("7d", rl.get("seven_day") or {}))
+           if v.get("used_percentage") is not None]
+    if lim: parts.append(" ".join(lim))
+    print(f"{Y}◆{N} " + sep.join(parts))
+
+def cmd_setup(force=False, remove=False):
+    """Wire cctok into Claude Code: statusLine + SessionEnd hook in settings.json."""
+    import shlex, shutil
+    path = os.path.join(CLAUDE_DIR, "settings.json")
+    try:
+        cfg = json.load(open(path)) if os.path.exists(path) else {}
+    except Exception as e:
+        sys.exit(f"can't read {path}: {e}\nfix the file and run `cctok setup` again")
+    me = os.path.abspath(__file__)
+    found = shutil.which("cctok")
+    if found and os.path.realpath(found) == os.path.realpath(me): me = found
+    me = shlex.quote(me)
+    is_ours = lambda cmd: bool(re.search(r"cctok(['\"])?\s+(hook|statusline)\s*$", cmd or ""))
+
+    hooks = cfg.setdefault("hooks", {})
+    groups = [g for g in hooks.get("SessionEnd", [])
+              if not any(is_ours(h.get("command")) for h in g.get("hooks", []))]
+    sl = cfg.get("statusLine") or {}
+    notes = []
+    prev = os.path.join(DATA, "previous-statusline.json")  # what --force replaced; restored on --remove
+    if remove:
+        if groups: hooks["SessionEnd"] = groups
+        else: hooks.pop("SessionEnd", None)
+        if not hooks: cfg.pop("hooks")
+        if is_ours(sl.get("command")):
+            cfg.pop("statusLine"); notes.append("removed statusLine")
+            try:
+                cfg["statusLine"] = json.load(open(prev)); os.remove(prev)
+                notes.append(f"restored your previous statusLine: {cfg['statusLine'].get('command')}")
+            except Exception: pass
+        notes.append("removed SessionEnd hook")
+    else:
+        groups.append({"matcher": "", "hooks": [{"type": "command", "command": f"{me} hook", "timeout": 30}]})
+        hooks["SessionEnd"] = groups
+        notes.append("SessionEnd hook → logs every session's tokens when it ends (cctok log)")
+        if not sl or is_ours(sl.get("command")) or force:
+            if sl and not is_ours(sl.get("command")):
+                os.makedirs(DATA, exist_ok=True)
+                json.dump(sl, open(prev, "w"))
+                notes.append(f"replaced your statusLine: {sl.get('command')} (cctok setup --remove puts it back)")
+            cfg["statusLine"] = {"type": "command", "command": f"{me} statusline", "padding": 0}
+            notes.append("statusLine → session · ctx · project · today · 5h/7d limits")
+        else:
+            notes.append(yellow("kept your existing statusLine: ") + str(sl.get("command"))
+                         + "\n    run `cctok setup --force` to replace it with cctok's")
+    if os.path.exists(path):
+        shutil.copy2(path, path + ".bak-cctok")
+    os.makedirs(CLAUDE_DIR, exist_ok=True)
+    tmp = path + ".tmp"
+    json.dump(cfg, open(tmp, "w"), indent=2, ensure_ascii=False)
+    os.replace(tmp, path)
+    print(f"updated {short_path(path)}" + (f"  {dim('(backup: settings.json.bak-cctok)')}" if os.path.exists(path + ".bak-cctok") else ""))
+    for n in notes: print("  · " + n)
+    if not remove: print(dim("  takes effect on the next Claude Code session (or the next reply in an open one)"))
+
+def main():
+    a = sys.argv[1:]
+    def opt(name, default=None):
+        if name in a:
+            i = a.index(name); v = a[i + 1] if i + 1 < len(a) else None
+            del a[i:i + 2]; return v
+        return default
+    if "-h" in a or "--help" in a: print(__doc__); return
+    since_s = opt("--since"); n = int(opt("-n", 25))
+    cmd = a[0] if a else "projects"
+    if cmd == "hook": return cmd_hook()
+    if cmd in ("setup", "install-hook"): return cmd_setup("--force" in a, "--remove" in a)
+    if cmd == "log": return cmd_log(n)
+    if cmd == "refresh":
+        try:
+            write_summary(load(quiet=True))
+            for f in os.listdir(LIVE) if os.path.isdir(LIVE) else []:  # ended sessions' live state
+                if time.time() - os.path.getmtime(os.path.join(LIVE, f)) > 3 * 86400:
+                    os.remove(os.path.join(LIVE, f))
+        finally:
+            try: os.remove(os.path.join(DATA, "refresh.lock"))
+            except OSError: pass
+        return
+    if cmd == "statusline": return cmd_statusline()
+    if cmd == "agents":
+        if len(a) < 2: sys.exit("usage: cctok agents <session-id-prefix>")
+        return cmd_agents(a[1])
+    if cmd == "summary":  # one line for the `dev` menu; --cached skips the rescan
+        files = load(quiet=True, scan="--cached" not in a)
+        today = build(files, parse_since("today")); allt = build(files)
+        live = sum(1 for S in today.values() if S["last"] and time.time() - S["last"] < 900)
+        print(f"{fmt(sum(S['tot'].total for S in today.values()))} today · "
+              f"{fmt(sum(S['tot'].total for S in allt.values()))} all time · {live} live"); return
+    if cmd == "folders":
+        return cmd_folders(build(load(quiet=True, scan="--cached" not in a), parse_since(since_s)))
+    files = load()
+    if cmd == "limits": return cmd_limits(files, n)
+    since = parse_since(since_s)
+    sessions = build(files, since)
+    ends = end_log()
+    if cmd == "projects": cmd_projects(sessions, f"since {since_s}" if since_s else "all time")
+    elif cmd == "tree": cmd_tree(sessions, f"since {since_s}" if since_s else "all time")
+    elif cmd == "sessions": cmd_sessions(sessions, a[1] if len(a) > 1 else None, n, ends)
+    elif cmd == "session":
+        if len(a) < 2: sys.exit("usage: cctok session <id-prefix>")
+        cmd_session(sessions, a[1], ends)
+    elif cmd == "now": cmd_now(sessions, ends)
+    else: print(__doc__)
+
+if __name__ == "__main__":
+    try: main()
+    except BrokenPipeError: pass

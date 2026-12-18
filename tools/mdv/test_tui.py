@@ -88,6 +88,15 @@ async def main():
         await pilot.pause()
         check("backspace goes back", app.title == "main.md")
 
+        spaced = tmp / "my dir"
+        spaced.mkdir()
+        (spaced / "a b.md").write_text("# Spaced\n")
+        await app.handle_link("my%20dir/a%20b.md")
+        await pilot.pause()
+        check("percent-encoded link opens", app.title == "a b.md")
+        await pilot.press("backspace")
+        await pilot.pause()
+
         await app.handle_link("nope.md")  # must not crash
         check("broken link survives", app.title == "main.md")
 

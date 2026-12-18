@@ -2,8 +2,8 @@
 # orchard installer — links the tools into ~/.local/bin and builds the
 # virtualenvs the Python tools need. Nothing is started, nothing auto-runs.
 #
-#   ./install.sh                 core: orchard dev diskscope memscope mdv ss speak
-#   ./install.sh all             core + voice (tts, stt) + the-term
+#   ./install.sh                 core: orchard dev diskscope memscope mdv ss speak cctok
+#   ./install.sh all             core + voice (tts, stt) + the-term + dev's MCP server
 #   ./install.sh mdv voice       just these
 #   ./install.sh --uninstall     remove the links orchard created
 #
@@ -54,6 +54,10 @@ venv() {
   if ! command -v "$PYTHON" >/dev/null 2>&1; then
     fail "$1: $PYTHON not found"; return 1
   fi
+  if ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+    fail "$1: needs Python 3.10+, but $PYTHON is $("$PYTHON" -V 2>&1) — set PYTHON=/path/to/newer/python3"
+    return 1
+  fi
   if [ ! -x "$dir/.venv/bin/python" ]; then
     printf "  ${D}creating venv for %s…${N}\n" "$1"
     "$PYTHON" -m venv "$dir/.venv"
@@ -75,6 +79,21 @@ install_tool() {
     diskscope) link diskscope "$ROOT/tools/diskscope/diskscope.py" ;;
     memscope)  link memscope "$ROOT/tools/memscope/memscope.py" ;;
     speak)     link speak "$ROOT/tools/voice/speak" ;;
+    cctok|tokens)
+               link cctok "$ROOT/tools/cctok/cctok"
+               # Claude Code users get the statusline + SessionEnd hook; an
+               # existing statusLine is kept unless FORCE=1
+               if [ -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ]; then
+                 if [ "${FORCE:-0}" = "1" ]; then force="--force"; else force=""; fi
+                 if out="$("$ROOT/tools/cctok/cctok" setup $force 2>&1)"; then
+                   printf '%s\n' "$out" | sed 's/^/    /'
+                 else
+                   printf '%s\n' "$out" | sed 's/^/    /'
+                   warn "cctok: couldn't update Claude Code settings — run: cctok setup"
+                 fi
+               else
+                 printf "    ${D}Claude Code not found — after installing it run: cctok setup${N}\n"
+               fi ;;
     mdv)       venv mdv && link mdv "$ROOT/bin/mdv" ;;
     ss|ss-agent)
                venv ss-agent && link ss "$ROOT/bin/ss"
@@ -90,14 +109,21 @@ install_tool() {
                fi ;;
     term|the-term)
                if command -v uv >/dev/null 2>&1; then
-                 uv tool install --force "$ROOT/tools/the-term" >/dev/null 2>&1 \
-                   && ok "term (uv tool)" || fail "term: uv tool install failed"
+                 if out="$(uv tool install --force "$ROOT/tools/the-term" 2>&1)"; then
+                   ok "term (uv tool)"
+                 else
+                   printf '%s\n' "$out" | tail -5 | sed 's/^/    /'
+                   fail "term: uv tool install failed"; return 1
+                 fi
                else
                  warn "the-term needs uv (brew install uv) — skipped"
                fi ;;
     mcp)       if command -v npm >/dev/null 2>&1; then
-                 (cd "$ROOT/tools/dev/mcp-server" && npm install --silent) \
-                   && ok "dev MCP server deps installed"
+                 if (cd "$ROOT/tools/dev/mcp-server" && npm install --silent); then
+                   ok "dev MCP server deps installed"
+                 else
+                   fail "mcp: npm install failed"; return 1
+                 fi
                else
                  warn "MCP server needs Node.js — skipped"
                fi ;;
@@ -106,10 +132,17 @@ install_tool() {
 }
 
 uninstall() {
+  # take cctok's statusline/hook out of Claude Code before its link goes
+  if [ -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" ]; then
+    "$ROOT/tools/cctok/cctok" setup --remove >/dev/null 2>&1 && ok "removed cctok from Claude Code settings"
+  fi
   for f in "$BIN_DIR"/*; do
     [ -L "$f" ] || continue
     case "$(readlink "$f")" in
-      "$ROOT"/*) rm "$f"; ok "removed $(basename "$f")" ;;
+      "$ROOT"/*) rm "$f"; ok "removed $(basename "$f")"
+                 if [ -e "$f.orchard-backup" ] || [ -L "$f.orchard-backup" ]; then
+                   mv "$f.orchard-backup" "$f"; ok "restored your previous $(basename "$f")"
+                 fi ;;
     esac
   done
   command -v uv >/dev/null 2>&1 && uv tool uninstall the-term >/dev/null 2>&1 || true
@@ -117,12 +150,13 @@ uninstall() {
 
 printf "\n  ${B}orchard${N} ${D}· %s${N}\n\n" "$ROOT"
 
-if [ "$1" = "--uninstall" ]; then
-  uninstall; echo; exit 0
-fi
+case "$1" in
+  -h|--help) sed -n '2,/^set -e/p' "$0" | sed -e '/^set -e/d' -e 's/^# \{0,1\}//'; exit 0 ;;
+  --uninstall) uninstall; echo; exit 0 ;;
+esac
 
 mkdir -p "$BIN_DIR"
-CORE="orchard dev diskscope memscope mdv ss speak"
+CORE="orchard dev diskscope memscope mdv ss speak cctok"
 case "$1" in
   "")  tools="$CORE" ;;
   all) tools="$CORE voice term mcp" ;;

@@ -33,6 +33,8 @@ _L.LESSONS_PATH = _TMP / "lessons.jsonl"
 import the_term.session as _S
 _S.JOURNAL_PATH = _TMP / "journal.md"
 _S.SESSIONS_DIR = _TMP / "sessions"
+import the_term.docs as _D
+_D.DOCS_DIR = _TMP / "docs"
 
 from the_term.config import Config
 from the_term.llm import LLM
@@ -127,6 +129,23 @@ C("multi", "check the git status and count the python files in src", tool="run_c
 # --- vision ---
 C("vision", "look at the image at /tmp/eval_shot.png and tell me what's in it", tool="describe_image")
 
+# --- documents (PDF ingest + OCR + cited retrieval; 2-turn) ---
+# /tmp/eval_doc.pdf has a real text layer; /tmp/eval_scan.pdf is image-only, so
+# the second case only passes if OCR actually ran.
+CASES.append({"id": "docs-1", "cat": "docs",
+              "turns": ["ingest the pdf at /tmp/eval_doc.pdf",
+                        "what was the gross margin in that document?"],
+              "expect": {"tool": ["ingest_document", "search_documents"],
+                         "answer_any": ["41.2", "41"]}})
+CASES.append({"id": "docs-2", "cat": "docs",
+              "turns": ["ingest /tmp/eval_scan.pdf",
+                        "according to that document, how many employees are there?"],
+              "expect": {"answer_any": ["312", "hundred"]}})
+CASES.append({"id": "docs-3", "cat": "docs",
+              "turns": ["ingest the pdf at /tmp/eval_doc.pdf",
+                        "which supplier is flagged as a risk in the document?"],
+              "expect": {"answer_any": ["hinge", "shenzhen", "single-source"]}})
+
 # --- memory (2-turn) ---
 CASES.append({"id": "mem-1", "cat": "mem",
               "turns": ["check what is using port 11434",
@@ -136,6 +155,37 @@ CASES.append({"id": "mem-2", "cat": "mem",
               "turns": ["run the command: echo hello-eval-123",
                         "what did that command output?"],
               "expect": {"answer_any": ["hello-eval-123", "hello"]}})
+
+
+FIXTURE_TEXT = """QUARTERLY REPORT - ACME WIDGETS
+Fiscal Q3 2026, prepared 12 August 2026
+
+Revenue for the quarter was 4,218,900 USD, up 12.4 percent year over year.
+Gross margin held at 41.2 percent despite tariff pressure on aluminium.
+
+Headcount at quarter end: 312 employees across 4 offices.
+The board approved a 250,000 USD budget for the Lisbon expansion.
+
+Open risks: single-source supplier for the hinge assembly (Shenzhen),
+and the pending renewal of the Northwind distribution contract in January.
+"""
+
+
+def _make_doc_fixtures() -> None:
+    """A text-layer PDF and an image-only ('scanned') PDF, built with macOS's
+    own cupsfilter + our renderer, so the docs cases need no committed binaries."""
+    txt = Path("/tmp/eval_doc.txt")
+    txt.write_text(FIXTURE_TEXT)
+    if not Path("/tmp/eval_doc.pdf").exists():
+        os.system("cupsfilter /tmp/eval_doc.txt > /tmp/eval_doc.pdf 2>/dev/null")
+    if not Path("/tmp/eval_scan.pdf").exists():
+        # render page 1 to a PNG, then wrap that image back into a PDF -> no text layer
+        from the_term import pdfread
+        png = pdfread.render_page("/tmp/eval_doc.pdf", 1, dpi=300)
+        if png:
+            Path("/tmp/eval_page.png").write_bytes(png)
+            os.system("cupsfilter -i image/png /tmp/eval_page.png "
+                      "> /tmp/eval_scan.pdf 2>/dev/null")
 
 
 # ---------------------------------------------------------------------------
@@ -221,6 +271,8 @@ def main():
     # prepare a test image for the vision case
     if any(c["cat"] == "vision" for c in cases):
         os.system("screencapture -x -T 0 /tmp/eval_shot.png 2>/dev/null")
+    if any(c["cat"] == "docs" for c in cases):
+        _make_doc_fixtures()
 
     ag = make_agent()
     RESULTS.parent.mkdir(exist_ok=True)
