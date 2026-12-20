@@ -75,6 +75,8 @@ _SUBCOMMAND_READONLY = {
     "launchctl": {"list", "print", "blame", "dumpstate", "print-disabled"},
 }
 
+# `git`, any global options (`git -C repo push` is still a push), then a space.
+_GIT = r"\bgit\b(?:\s+-[cC]\s+\S+|\s+-\S+)*\s+"
 # Regexes for genuinely destructive / high-blast-radius operations.
 _DANGER_PATTERNS = [
     r"\brm\b", r"\brmdir\b", r"\bunlink\b",  # any file deletion -> always confirm
@@ -90,13 +92,13 @@ _DANGER_PATTERNS = [
     r"\bkillall\b", r"\bpkill\b", r"\bkill\b\s+-9\s+1\b",
     r"(curl|wget)\b[^|]*\|\s*(sudo\s+)?(\S*/)?(sh|bash|zsh)\b",   # curl | sh
     r"\bgit\b[^|]*\b(push)\b[^|]*(--force|-f)\b",
-    r"\bgit\b\s+reset\s+--hard", r"\bgit\b\s+clean\s+-\w*f",
+    _GIT + r"reset\s+--hard", _GIT + r"clean\s+-\w*f",
     r"\bdocker\b\s+system\s+prune", r"\bdocker\b\s+(rm|rmi)\b[^|]*-\w*f",
     r">\s*/(etc|usr|bin|sbin|System|Library)\b",
     r"\bfind\b[^|]*-delete\b", r"\bfind\b[^|]*-exec\s+rm\b",
     r"\btruncate\b", r"\bshred\b",
     r"\bnpm\b\s+publish", r"\bvercel\b[^|]*\bdeploy\b", r"\bvercel\b[^|]*--prod",
-    r"\bgit\b\s+push\b",
+    _GIT + r"push\b",
 ]
 
 # External side effects worth an explicit confirm even though not destructive.
@@ -121,6 +123,9 @@ _WRITE_REDIRECT = re.compile(r"\d*>>?\s*(?!/dev/null)(?!&\d)\S")
 # (`$((` arithmetic expansion is excluded — it does not run commands.)
 # `=(…)` is zsh's temp-file process substitution.
 _SUBST = re.compile(r"\$\((?!\()|`|<\(|>\(|=\(")
+# zsh glob qualifiers `*(e:'cmd':)` / `*(+func)` run code for every match.
+_GLOB_EXEC = re.compile(
+    r"""[^\s$<>=(\\]\((?=[^()]*[e+])(?:[^()\s'"\\]|'[^']*'|"[^"]*"|\\.)*\)(?=[\s;|&<>)]|$)""")
 # find(1) actions that execute commands or write files.
 _FIND_ACTIONS = {"-exec", "-execdir", "-ok", "-okdir", "-delete",
                  "-fprint", "-fprint0", "-fprintf", "-fls"}
@@ -133,6 +138,34 @@ _GIT_GUARDED = {"branch", "tag", "remote", "reflog"}
 # extra ones that mutate the *current* ref with no argument.
 _GIT_MUT_FLAGS = {"-d", "-D", "--delete", "--move", "--force", "--prune",
                   "--edit-description", "--set-upstream-to", "--unset-upstream"}
+# Value-less git options that are safe in front of the subcommand.
+_GIT_SAFE_GLOBALS = {"--no-pager", "--paginate", "-p", "-P", "--no-optional-locks"}
+# Read-only tools that still have an option which WRITES a file or RUNS a
+# program: (short option letters, long option names).
+_UNSAFE_OPTS = {
+    "sort": ("o", ("--output",)),
+    "tree": ("o", ("--output",)),
+    "yq": ("i", ("--inplace", "--in-place")),
+    "fd": ("xX", ("--exec", "--exec-batch")),
+    "rg": ("", ("--pre",)),
+    "man": ("P", ("--pager",)),
+}
+# `VAR=value cmd` prefixes that cannot change what a read-only command does.
+_SAFE_ENV = re.compile(
+    r"(?:LC_\w+|LANG|LANGUAGE|TZ|NO_COLOR|CLICOLOR|CLICOLOR_FORCE|FORCE_COLOR|"
+    r"COLUMNS|LINES|TERM)=[\w.@:/+-]*\s+(?=\S)"
+    r"|(?:GIT_PAGER|PAGER|MANPAGER)=cat\s+(?=\S)")
+# Options of uniq/xxd that take a value (so the value is not a file operand).
+_VALUE_FLAGS = {
+    "uniq": {"-f", "-s", "-w"},
+    "xxd": {"-c", "-cols", "-g", "-groupsize", "-l", "-len", "-n", "-name",
+            "-o", "-offset", "-s", "-seek"},
+}
+# As an xargs target a command also receives arguments we cannot see (they come
+# from stdin: `echo -delete | xargs find .`), so a tool with ANY write/exec
+# option or mode is never read-only there.
+_XARGS_UNSAFE = set(_UNSAFE_OPTS) | {"env", "find", "git", "go", "sed", "uniq",
+                                     "uv", "xargs", "xxd"}
 
 
 def _first_tokens(segment: str) -> list[str]:
@@ -141,29 +174,29 @@ def _first_tokens(segment: str) -> list[str]:
     while re.match(r"^\w+=\S*\s+\S", seg):
         seg = seg.split(None, 1)[1] if " " in seg else ""
     try:
-        import shlex
         toks = shlex.split(seg, comments=True, posix=True)
     except ValueError:
         toks = seg.split()
     return toks
 
 
-def _cmd_token_is_readonly(cmd: str, toks: list[str]) -> bool:
-    """Whether a bare command token (given its full token list) is read-only."""
-    if cmd in _SUBCOMMAND_READONLY:
-        positional = [t for t in toks[1:] if not t.startswith("-")]
-        if not positional:
-            return all(t in _VERSION_FLAGS for t in toks[1:] if t.startswith("-"))
-        return positional[0] in _SUBCOMMAND_READONLY[cmd]
-    if cmd in _VERSION_ONLY_BINS:
-        rest = toks[1:]
-        return len(rest) > 0 and all(t in _VERSION_FLAGS for t in rest)
-    return cmd in _READONLY_CMDS
+def _has_unsafe_opt(cmd: str, toks: list[str]) -> bool:
+    shorts, longs = _UNSAFE_OPTS[cmd]
+    for t in toks[1:]:
+        if t.startswith("--"):
+            base = t.split("=", 1)[0]
+            # exact, or an abbreviation of it (getopt_long accepts `--out=x`)
+            if len(base) > 2 and any(name.startswith(base) for name in longs):
+                return True
+        elif t.startswith("-") and any(c in t for c in shorts):
+            return True
+    return False
 
 
 # xargs flags that consume the following token as their value.
-_XARGS_VALUE_FLAGS = {"-n", "-P", "-I", "-L", "-d", "-a", "-s", "-E", "--max-args",
-                      "--max-procs", "--replace", "--max-lines", "--delimiter"}
+_XARGS_VALUE_FLAGS = {"-n", "-P", "-I", "-L", "-d", "-a", "-s", "-E", "-J", "-R",
+                      "-S", "--max-args", "--max-procs", "--replace", "--max-lines",
+                      "--delimiter"}
 
 
 def _xargs_is_readonly(toks: list[str]) -> bool:
@@ -180,8 +213,84 @@ def _xargs_is_readonly(toks: list[str]) -> bool:
                 i += 1
             continue
         # first non-flag token is the command xargs will run
-        return _cmd_token_is_readonly(t, toks[i:])
+        if t in _XARGS_UNSAFE:
+            return False
+        return _segment_is_readonly(shlex.join(toks[i:]))
     return True  # bare `xargs` with no command echoes stdin -> read-only
+
+
+def _sed_script_writes(script: str) -> bool:
+    """True if a sed script may write a file (the `w file` command or the
+    `s///w file` flag) — or is too unusual for us to rule that out."""
+    if "w" not in script:
+        return False
+    i, n = 0, len(script)
+
+    def skip(i: int, delim: str) -> int:
+        """Index just past the next unescaped ``delim``; -1 when unsure."""
+        while i < n:
+            c = script[i]
+            if c == "[":
+                return -1  # a bracket expression may contain the delimiter
+            if c == "\\":
+                i += 2
+            elif c == delim:
+                return i + 1
+            else:
+                i += 1
+        return -1
+
+    while i < n:
+        c = script[i]
+        if c in " \t\n;{}!,$+~=pdDgGhHlnNPqx" or c.isdigit():
+            i += 1  # separators, addresses, argument-less commands
+        elif c in "/\\":  # /regex/ or \cregexc address
+            if c == "\\":
+                i += 1
+            if i >= n:
+                return True
+            i = skip(i + 1, script[i])
+            if i < 0:
+                return True
+        elif c in "sy" and i + 1 < n:
+            delim = script[i + 1]
+            i = skip(i + 2, delim)
+            if i >= 0:
+                i = skip(i, delim)
+            if i < 0:
+                return True
+            while i < n and script[i] not in ";}\n":  # flags
+                if script[i] == "w":
+                    return True
+                i += 1
+        else:
+            return True  # `w`, or a command whose argument we do not parse
+    return False
+
+
+def _sed_is_readonly(toks: list[str]) -> bool:
+    """Printing/transforming is read-only. In-place editing (-i / BSD -I, also
+    inside a cluster such as -Ei), a script file we cannot see (-f), any other
+    unknown option, and a script that writes a file are not."""
+    scripts: list[str] = []
+    operands: list[str] = []
+    i = 1
+    while i < len(toks):
+        t = toks[i]
+        if t.startswith("-") and len(t) > 1:
+            for j, c in enumerate(t[1:], start=2):
+                if c == "e":  # -e script (possibly glued: -e's/a/b/')
+                    if not t[j:]:
+                        i += 1
+                    scripts.append(t[j:] or (toks[i] if i < len(toks) else ""))
+                    break
+                if c not in "nEru":
+                    return False
+        else:
+            operands.append(t)
+        i += 1
+    # without -e the first operand is the script
+    return not any(_sed_script_writes(sc) for sc in (scripts or operands[:1]))
 
 
 def _git_is_readonly(toks: list[str]) -> bool:
@@ -190,6 +299,20 @@ def _git_is_readonly(toks: list[str]) -> bool:
     if not positional:
         return all(f in _VERSION_FLAGS for f in flags)
     sub = positional[0]
+    # The subcommand must come first: a leading option can swallow the next word
+    # as its value (`git --namespace status reset --hard` really runs `reset`).
+    if any(t not in _GIT_SAFE_GLOBALS for t in toks[1:toks.index(sub, 1)]):
+        return False
+    # Options that make a "read" subcommand write a file or run a program.
+    for f in flags:
+        base = f.split("=", 1)[0]
+        if base == "--output":  # diff/log/show --output=<file>
+            return False
+        if sub == "grep" and (base.startswith("--op")  # --open-files-in-pager
+                              or (not f.startswith("--") and "O" in f)):  # -O<cmd>
+            return False
+        if sub == "ls-remote" and base.startswith(("--u", "--exe")):
+            return False  # --upload-pack / --exec run a program
     if sub in _GIT_GUARDED:
         if sub == "remote" and len(positional) >= 2 and positional[1] in ("show", "get-url"):
             return True
@@ -197,7 +320,8 @@ def _git_is_readonly(toks: list[str]) -> bool:
             return True
         # otherwise read-only only as a bare listing: no target name, no mut flag
         # (a positional after the subcommand means create/delete/move/etc.)
-        return len(positional) == 1 and not any(f in _GIT_MUT_FLAGS for f in flags)
+        return len(positional) == 1 and not any(
+            f.split("=", 1)[0] in _GIT_MUT_FLAGS or f.startswith("-u") for f in flags)
     return sub in _SUBCOMMAND_READONLY["git"]
 
 
@@ -209,6 +333,19 @@ def _segment_is_readonly(segment: str) -> bool:
     # writing redirection makes any command mutating
     if _WRITE_REDIRECT.search(segment):
         return False
+    # `VAR=value cmd`: a variable can change what a "read-only" command runs
+    # (PATH=…, GIT_EXTERNAL_DIFF=…), so only a few harmless ones are accepted.
+    rest = segment.lstrip()
+    while (m := _SAFE_ENV.match(rest)):
+        rest = rest[m.end():]
+    if re.match(r"\w+=", rest):
+        return False
+    if cmd == "env":
+        # bare `env` prints the environment; `env [VAR=x] cmd …` RUNS cmd
+        return len(toks) == 1
+    if cmd == "command":
+        # `command -v/-V name` looks a command up; any other form RUNS it
+        return len(toks) > 1 and toks[1] in ("-v", "-V")
     if cmd == "xargs":
         return _xargs_is_readonly(toks)
     if cmd == "git":
@@ -228,16 +365,39 @@ def _segment_is_readonly(segment: str) -> bool:
             # only flags (or nothing): read-only if they're just help/version
             flags = [t for t in toks[1:] if t.startswith("-")]
             return all(f in _VERSION_FLAGS for f in flags)
-        return positional[0] in _SUBCOMMAND_READONLY[cmd]
+        # The subcommand must be the FIRST argument: a leading option can swallow
+        # the next word as its value (`npm --prefix ls install x` runs `install`).
+        sub = toks[1]
+        if sub not in _SUBCOMMAND_READONLY[cmd]:
+            return False
+        if (cmd, sub) == ("go", "env"):  # `go env -w/-u` rewrites the go env file
+            return not any(t.startswith("-") and t.lstrip("-").split("=", 1)[0]
+                           in ("w", "u") for t in toks[2:])
+        if (cmd, sub) == ("uv", "version"):  # `uv version <v>` / --bump edits pyproject
+            return not any(not t.startswith("-") or t.startswith("--bump")
+                           for t in toks[2:])
+        return True
     if cmd in _VERSION_ONLY_BINS:
         rest = toks[1:]
         return len(rest) > 0 and all(t in _VERSION_FLAGS for t in rest)
     if cmd == "sed":
-        # transform/print is read-only; in-place (-i) writes. (awk/perl are full
-        # interpreters and are deliberately NOT treated as read-only.)
-        return "-i" not in toks and not any(t.startswith("-i") for t in toks)
+        # (awk/perl are full interpreters and are deliberately NOT read-only.)
+        return _sed_is_readonly(toks)
     if cmd in ("curl", "wget", "http", "https", "nc", "ncat", "telnet"):
         return False  # network side effects unknown -> confirm
+    if cmd in _UNSAFE_OPTS and _has_unsafe_opt(cmd, toks):
+        return False
+    if cmd in ("uniq", "xxd"):
+        # `uniq in out` / `xxd in out`: a second file operand is the OUTPUT file
+        files, i = 0, 1
+        while i < len(toks):
+            if toks[i] in _VALUE_FLAGS[cmd]:
+                i += 2
+                continue
+            if toks[i] == "-" or not toks[i].startswith("-"):
+                files += 1
+            i += 1
+        return files <= 1
     return cmd in _READONLY_CMDS
 
 
@@ -259,6 +419,8 @@ def classify_command(command: str) -> tuple[str, str]:
     # leading-token analysis below cannot see — never auto-run it.
     if _SUBST.search(cmd):
         return MUTATING, "contains command/process substitution"
+    if _GLOB_EXEC.search(cmd):
+        return MUTATING, "contains a glob qualifier that can run code"
 
     segments = [s for s in _SEG_SPLIT.split(cmd) if s.strip()]
     if segments and all(_segment_is_readonly(s) for s in segments):

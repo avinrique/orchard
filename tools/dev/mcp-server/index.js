@@ -51,15 +51,18 @@ const SERVICE_NAMES = services.map((s) => s.name);
 const esc = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
 
 // Run a command; return { out, ok } where ok=false when it exits non-zero.
-const runR = (cmd, timeout = 15000) => {
+// killSignal is what a timeout sends. dev.sh traps TERM, and zsh defers a trap
+// while a foreground child runs — so with SIGTERM a timed-out call (and the
+// whole server, since execSync blocks) stays hung until that child exits, which
+// for `dev run <server>` is never. Read-only callers and dev_project_run pass
+// SIGKILL to make the timeout real; other mutations keep TERM so the step in
+// flight (a git pull, an npx scaffold) is allowed to finish.
+const runR = (cmd, timeout = 15000, killSignal = "SIGTERM") => {
   try {
     const out = execSync(cmd, {
       encoding: "utf-8",
       timeout,
-      // dev.sh traps TERM, and zsh defers a trap while a foreground child runs —
-      // the default SIGTERM would leave this call (and the whole server, since
-      // execSync blocks) hung until that child exits. KILL makes the timeout real.
-      killSignal: "SIGKILL",
+      killSignal,
       maxBuffer: 16 * 1024 * 1024,
       shell: process.env.SHELL || "/bin/zsh",
       env: { ...process.env, HOME },
@@ -75,7 +78,7 @@ const runR = (cmd, timeout = 15000) => {
   }
 };
 // String API — unchanged behaviour for all existing (read-only) callers.
-const run = (cmd, timeout) => runR(cmd, timeout).out;
+const run = (cmd, timeout) => runR(cmd, timeout, "SIGKILL").out;
 
 // Run a Python program passed on STDIN (never interpolated into a shell/py
 // string) with caller values supplied through the environment. This keeps
@@ -97,7 +100,7 @@ const runPy = (program, extraEnv = {}, timeout = 15000) => {
 };
 
 const dev = (args, timeout = 15000) => run(`${esc(DEV)} ${args}`, timeout);
-const devR = (args, timeout = 15000) => runR(`${esc(DEV)} ${args}`, timeout);
+const devR = (args, timeout = 15000, killSignal) => runR(`${esc(DEV)} ${args}`, timeout, killSignal);
 const text = (t) => ({ content: [{ type: "text", text: t }] });
 // Like text(), but flags a non-zero exit as an MCP error (isError) so the host
 // can tell a failed mutation (e.g. a `dev stop` that didn't take) from success.
@@ -304,7 +307,7 @@ server.tool(
 
 server.tool(
   "dev_kill_port",
-  "Kill the process listening on a given TCP port (safer than killing an arbitrary PID). Refuses if nothing is listening on that port.",
+  "Kill the process listening on a given TCP port (safer than killing an arbitrary PID). Refuses if nothing is listening on that port, or if the port is published by Docker.",
   { port: z.number().int().positive().describe("TCP port whose listener should be killed") },
   ({ port }) => {
     const p = Math.floor(port);
@@ -312,6 +315,16 @@ server.tool(
     const pidOut = run(`lsof -tiTCP:${p} -sTCP:LISTEN -nP 2>/dev/null`);
     const pids = pidOut.split(/\s+/).filter((x) => /^\d+$/.test(x) && Number(x) >= 100);
     if (!pids.length) return text(`Nothing listening on port ${p} (or it's a protected system PID).`);
+    // Docker publishes every container port through com.docker.backend, so the
+    // listener is the Docker VM: killing it takes down ALL containers. dev's
+    // own TUI refuses this too.
+    const docker = pids.filter((pid) => /com\.docker\.backend/.test(run(`ps -p ${pid} -o comm= 2>/dev/null`)));
+    if (docker.length) {
+      return text(
+        `Port ${p} is published by Docker (PID ${docker.join(", ")}). Killing that process would stop every container, ` +
+        `so nothing was killed. Stop the container instead: docker ps --filter publish=${p}, then docker stop <name>.`
+      );
+    }
     // Graceful first, then escalate.
     const out = run(
       `for pid in ${pids.join(" ")}; do kill -TERM $pid 2>/dev/null; done; sleep 1; ` +
@@ -359,7 +372,7 @@ server.tool(
   "dev_project_run",
   "Run a project by name. Detects entry point from .devrun, package.json, or python files.",
   { name: z.string().describe("Project name (supports partial match)") },
-  ({ name }) => result(devR(`run ${esc(name)}`, 30000))
+  ({ name }) => result(devR(`run ${esc(name)}`, 30000, "SIGKILL"))
 );
 
 server.tool(

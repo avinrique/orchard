@@ -8,3 +8,6 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Eval output — rewritten on every run
+evals/results.jsonl

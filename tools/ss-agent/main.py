@@ -328,7 +328,8 @@ class ScreenshotHandler(FileSystemEventHandler):
     def on_moved(self, event):
         # macOS saves a screenshot as a hidden ".Screenshot ….png" and then
         # renames it into place, so the visible file only ever shows up here
-        if event.is_directory:
+        # (a plain rename of a file that was already visible is left alone)
+        if event.is_directory or not Path(event.src_path).name.startswith("."):
             return
         path = Path(event.dest_path)
         if path.parent.resolve() == WATCH_DIR.resolve():

@@ -19,7 +19,7 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from markdown_it import MarkdownIt
 from mdit_py_plugins.anchors import anchors_plugin
@@ -247,10 +247,25 @@ def make_handler(base_dir: Path, root_file: Path, native: bool = False):
         def _resolve(self, url_path: str) -> Path | None:
             if url_path in ("", "/"):
                 return root_file
-            target = (base_dir / url_path.lstrip("/")).resolve()
+            try:
+                target = (base_dir / url_path.lstrip("/")).resolve()
+            except ValueError:  # NUL byte in the path
+                return None
             if not target.is_relative_to(base_dir):
                 return None  # path traversal attempt
             return target
+
+        def _is_root(self, target: Path) -> bool:
+            # the file named on the command line is read as Markdown even
+            # without a .md suffix (README, notes.txt), unless its type says
+            # it is something else (an image, an HTML page)
+            if (mimetypes.guess_type(str(target))[0] or "text/plain") != "text/plain":
+                return False
+            # by identity, not spelling: the filesystem may ignore case
+            try:
+                return target == root_file or target.samefile(root_file)
+            except OSError:
+                return False
 
         def _send(self, status: int, content: bytes, ctype: str):
             self.send_response(status)
@@ -261,7 +276,7 @@ def make_handler(base_dir: Path, root_file: Path, native: bool = False):
             self.wfile.write(content)
 
         def do_GET(self):
-            parsed = urlparse(self.path)
+            parsed = urlsplit(self.path)
             url_path = unquote(parsed.path)
 
             if url_path == "/__open":
@@ -302,7 +317,7 @@ def make_handler(base_dir: Path, root_file: Path, native: bool = False):
                     return self._send(200, self._listing(target, url_path),
                                       "text/html; charset=utf-8")
 
-            if target.suffix.lower() in MD_SUFFIXES or target == root_file:
+            if target.suffix.lower() in MD_SUFFIXES or self._is_root(target):
                 rel = "/" + str(target.relative_to(base_dir))
                 page = render_page(
                     target.read_text(errors="replace"),
@@ -326,8 +341,13 @@ def make_handler(base_dir: Path, root_file: Path, native: bool = False):
                 slash = "/" if entry.is_dir() else ""
                 label = _MD_PUNCT.sub(r"\\\g<0>", entry.name + slash)
                 rows.append(f"- [{label}]({quote(entry.name)}{slash})")
-            text = f"### `{url_path}`\n\n" + "\n".join(rows)
-            return render_page(text, url_path, live=False).encode()
+            # name the directory that is listed, never the request path:
+            # the path is attacker-chosen text and the parser has html on
+            rel = directory.relative_to(base_dir).as_posix()
+            shown = re.sub(r"\s+", " ", "/" if rel == "." else f"/{rel}/")
+            text = (f"<h3><code>{html.escape(shown)}</code></h3>\n\n"
+                    + "\n".join(rows))
+            return render_page(text, shown, live=False).encode()
 
     return Handler
 
@@ -343,6 +363,16 @@ def gui_available() -> bool:
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
+def _port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError:
+        port = -1
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be a number, 0-65535")
+    return port
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         prog="mdv",
@@ -355,7 +385,7 @@ def main() -> int:
                       help="open in the default browser instead of a native window")
     mode.add_argument("-t", "--tui", action="store_true",
                       help="read in the terminal (full-screen TUI)")
-    ap.add_argument("-p", "--port", type=int, default=0,
+    ap.add_argument("-p", "--port", type=_port, default=0,
                     help="port for the local server (default: random free port)")
     ap.add_argument("-o", "--export", metavar="OUT.html",
                     help="write a standalone HTML file and exit (no window)")

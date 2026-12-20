@@ -325,9 +325,11 @@ class DocStore:
         if vecs.size == 0:
             return {"name": name, "error": "embedding returned nothing", **info}
 
-        # replace any previous version of this file, then append the new rows
-        if existing:
-            self._drop_ids({existing.get("id")})
+        # replace any previous version of this file (its id changes with its
+        # content) and any identical copy ingested from another path, then
+        # append the new rows
+        stale = {doc_id} | ({existing.get("id")} if existing else set())
+        self._drop_ids(stale)
         if (self._vecs is not None and self._vecs.size
                 and self._vecs.shape[1] != vecs.shape[1]):
             return {"name": name, "error":
@@ -343,7 +345,7 @@ class DocStore:
             })
         self._vecs = (vecs.astype(np.float32) if (self._vecs is None or not self._vecs.size)
                       else np.vstack([self._vecs, vecs]).astype(np.float32))
-        docs = [d for d in self.documents() if d.get("id") != doc_id]
+        docs = [d for d in self.documents() if d.get("id") not in stale]
         entry = {"id": doc_id, "name": name, "path": str(p), "sha": sha,
                  "pages": info.get("pages", 0), "chunks": len(records),
                  "method": info.get("method", ""), "engine": info.get("engine", ""),
@@ -423,9 +425,16 @@ class DocStore:
         """Re-read and re-embed every known document (after a model change)."""
         paths = [d.get("path") for d in self.documents() if d.get("path")]
         ranges = {d.get("path"): d.get("range") or None for d in self.documents()}
+        backup = (self._chunks, self._vecs, self._manifest)
         self.clear()
-        return [self.ingest(p, ocr=ocr, pages=ranges.get(p), force=True,
-                            progress=progress) for p in paths]
+        results = [self.ingest(p, ocr=ocr, pages=ranges.get(p), force=True,
+                               progress=progress) for p in paths]
+        if results and all(r.get("error") for r in results):
+            # nothing could be rebuilt (e.g. Ollama went away) — keep the old
+            # library rather than leaving it wiped
+            self._chunks, self._vecs, self._manifest = backup
+            self._save()
+        return results
 
     # -- search --------------------------------------------------------
     def search(self, query: str, k: int | None = None,

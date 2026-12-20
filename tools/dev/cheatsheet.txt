@@ -37,6 +37,7 @@
   dev system [live]           CPU/RAM/disk (live = 2s refresh)
   dev top                     Live process monitor
   dev disk                    Disk usage dashboard
+  dev tokens [today|7d|list]  Claude Code tokens per folder (needs cctok)
   dev ip                      Network info (local/public/WiFi/Tailscale)
   dev docker stats            Container CPU/memory
 

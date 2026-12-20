@@ -274,6 +274,7 @@ class Ctx:
         self.denied = 0
         self.current = ""
         self.lock = threading.Lock()
+        self.links: set = set()     # (dev, inode) of hardlinked files counted
         # Per-thread accumulators, merged at the end — a shared dict and heap
         # here would serialise the whole scan on one lock.
         self._tls = threading.local()
@@ -306,6 +307,17 @@ class Ctx:
         if self.apparent:
             return st.st_size
         return getattr(st, "st_blocks", 0) * 512
+
+    def file_size(self, st) -> int:
+        # A file with several hardlinks takes its space once, as in `du`:
+        # the first name seen carries the size, the others count as 0.
+        if st.st_nlink > 1:
+            key = (st.st_dev, st.st_ino)
+            with self.lock:
+                if key in self.links:
+                    return 0
+                self.links.add(key)
+        return self.size_of(st)
 
 
 def _walk(path, dev, ctx: Ctx, record=True, child_rule=None, inside=False):
@@ -386,7 +398,7 @@ def _walk(path, dev, ctx: Ctx, record=True, child_rule=None, inside=False):
                     if ctx.dirs_seen % 256 == 0:
                         ctx.current = sub
             else:
-                fsz = ctx.size_of(st)
+                fsz = ctx.file_size(st)
                 total += fsz
                 nfiles += 1
                 newest = max(newest, st.st_mtime)
@@ -430,12 +442,20 @@ class Progress(threading.Thread):
         i = 0
         while not self.stop.wait(0.12):
             c = self.ctx
+            head = (f"  {spin[i % 10]} scanning  "
+                    f"{c.dirs_seen:,} dirs · {c.files_seen:,} files  ")
+            # Stay on one line: a frame wider than the terminal wraps, and
+            # \r only rewinds the last row — the rest scrolls away as garbage.
+            try:
+                cols = os.get_terminal_size(sys.stderr.fileno()).columns
+            except OSError:
+                cols = 80
+            room = max(0, min(46, cols - len(head) - 1))
             cur = tilde(c.current)
-            if len(cur) > 46:
-                cur = "…" + cur[-45:]
+            if len(cur) > room:
+                cur = ("…" + cur[len(cur) - room + 1:]) if room else ""
             sys.stderr.write(
-                f"\r\033[K  {spin[i % 10]} scanning  "
-                f"{c.dirs_seen:,} dirs · {c.files_seen:,} files  "
+                f"\r\033[K{head[:max(0, cols - 1)]}"
                 f"{C['gry']}{cur}{C['r']}")
             sys.stderr.flush()
             i += 1
@@ -473,6 +493,8 @@ def scan(roots, threshold: int, apparent=False, jobs=8, tree_min=1024**2) -> dic
                 continue
 
             results = {}
+            mine: list[Item] = []   # project folders sitting directly in the root
+            local_newest = 0.0      # newest thing beside them, as in _walk
             import concurrent.futures as cf
             with cf.ThreadPoolExecutor(max_workers=jobs) as pool:
                 futs = {}
@@ -485,8 +507,19 @@ def scan(roots, threshold: int, apparent=False, jobs=8, tree_min=1024**2) -> dic
                         total += ctx.size_of(st)
                         continue
                     if not e.is_dir(follow_symlinks=False):
-                        total += ctx.size_of(st)
-                        ctx.files_seen += 1
+                        # A loose file in the root counts like any other:
+                        # ~/huge.iso belongs in `files` and `types` too.
+                        fsz = ctx.file_size(st)
+                        total += fsz
+                        local_newest = max(local_newest, st.st_mtime)
+                        part = ctx.part()
+                        ext = part["ext"].setdefault(ext_of(e.name), [0, 0])
+                        ext[0] += fsz
+                        ext[1] += 1
+                        if fsz >= BIG_FILE:
+                            part["big"].append((fsz, e.path, st.st_mtime))
+                        with ctx.lock:
+                            ctx.files_seen += 1
                         continue
                     if e.path in SKIP_DIRS or st.st_dev != dev:
                         continue
@@ -509,9 +542,19 @@ def scan(roots, threshold: int, apparent=False, jobs=8, tree_min=1024**2) -> dic
                     if rule is not None:
                         item = Item(e.path, sz, fl, rule.key, rule.tier, mt, mt)
                         ctx.items.append(item)
+                        if rule.key in NAME_RULE_CATS:
+                            mine.append(item)
+                    elif classify(e.path, e.name) is None:
+                        local_newest = max(local_newest, st.st_mtime, mt)
                     if sz >= ctx.tree_min:
                         ctx.tree.append([e.path, sz, fl, rule.key if rule else ""])
                     results[e.path] = sz
+
+            # A node_modules / venv / build directly in the root is as stale as
+            # the project around it, exactly like one found deeper down — not
+            # as stale as its own newest file. (Trash and caches keep theirs.)
+            for item in mine:
+                item.ref_mtime = local_newest or item.mtime
     finally:
         prog.stop.set()
         prog.join(timeout=1)
@@ -566,8 +609,14 @@ NO_AUTO_DELETE = {"docker", "ollama", "mail", "ios_backup", "simruntime",
 def load_scan(quiet=False) -> dict | None:
     try:
         with open(SCAN_FILE) as f:
-            return json.load(f)
-    except (OSError, ValueError):
+            data = json.load(f)
+        # Valid JSON is not yet a scan: anything else in that file must read
+        # as "no scan", not as a KeyError three calls later.
+        items_of(data)
+        if not all(k in data for k in ("ts", "elapsed", "files", "dirs", "volume")):
+            raise ValueError("not a diskscope scan")
+        return data
+    except (OSError, ValueError, LookupError, TypeError):
         if not quiet:
             print(f"  {C['yel']}no scan yet{C['r']} — run {C['b']}diskscope scan{C['r']} first")
         return None
@@ -674,7 +723,9 @@ def print_junk(data, limit_per_cat=3):
         return 0
 
     reclaim = sum(g["size"] for g in groups)
-    auto = sum(g["size"] for g in groups if g["cat"] not in NO_AUTO_DELETE)
+    # What `clean` would really take: not the [manual] kinds, nothing outside
+    # home, nothing on the ignore list.
+    auto = sum(i.size for i in select(data, ignores=load_ignores()))
     print(f"  {C['b']}RECLAIMABLE{C['r']}  {C['b']}{human(reclaim)}{C['r']} total "
           f"{C['gry']}·{C['r']} {C['grn']}{human(auto)}{C['r']} "
           f"{C['gry']}safe for `diskscope clean`{C['r']}")
@@ -761,11 +812,13 @@ def print_tree_view(data, start=None, depth=3, width=6):
     if start:
         start = os.path.realpath(os.path.expanduser(start))
         node = t["nodes"].get(start)
-        if not node:
+        # A scanned root has no node of its own — its children are the tops.
+        tops = [node] if node else [n for n in t["roots"]
+                                    if os.path.dirname(n["path"]) == start][:width]
+        if not tops:
             print(f"  {C['yel']}{tilde(start)} is not in the last scan{C['r']}"
                   f"  {C['gry']}(too small, or not scanned){C['r']}\n")
             return 1
-        tops = [node]
     else:
         tops = t["roots"][:width]
 
@@ -814,7 +867,7 @@ def print_types(data, n=18):
     exts = data.get("exts") or []
     if not exts:
         return
-    top = exts[0][1]
+    top = exts[0][1] or 1       # all-empty files: every size is 0
     print(f"  {C['b']}BY FILE TYPE{C['r']}")
     for ext, size, count in exts[:n]:
         label = ("." + ext) if ext else "(no extension)"
@@ -858,6 +911,7 @@ def find_dupes(roots, min_size: int, on_progress=None) -> dict:
     t0 = time.time()
     by_size: dict = {}
     scanned = 0
+    links: set = set()      # hardlinks are one file with two names, not dupes
 
     def collect(path, dev):
         nonlocal scanned
@@ -879,6 +933,10 @@ def find_dupes(roots, min_size: int, on_progress=None) -> dict:
                         continue
                     collect(entry.path, dev)
                 elif st.st_size >= min_size:
+                    if st.st_nlink > 1:
+                        if (st.st_dev, st.st_ino) in links:
+                            continue
+                        links.add((st.st_dev, st.st_ino))
                     by_size.setdefault(st.st_size, []).append(entry.path)
                     scanned += 1
                     if on_progress and scanned % 2000 == 0:
@@ -1006,6 +1064,55 @@ def select(data, cats=None, tiers=None, older=0, min_size=0,
     return sorted(out, key=lambda i: -i.size)
 
 
+def touched_since(path: str, cutoff: float) -> bool:
+    """Has the project around `path` been modified after `cutoff`?
+
+    Asked of the disk as it is now. It reads the same siblings the scan takes
+    ref_mtime from — but the scan's answer is as old as the scan, and
+    `clean --older` is about to delete on the strength of it.
+    """
+    def newer(d, top=False):
+        seen, subs = False, []      # seen: there is something beside `path`
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            return False, False
+        for e in entries:
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if e.is_symlink() or (top and e.path == path):
+                continue
+            isdir = e.is_dir(follow_symlinks=False)
+            if isdir:
+                if top and classify(e.path, e.name) is not None:
+                    continue
+                subs.append(e.path)
+            seen = True
+            if (top or not isdir) and st.st_mtime > cutoff:
+                return True, True
+        return any(newer(s)[0] for s in subs), seen
+
+    hit, beside = newer(os.path.dirname(path), top=True)
+    return hit if beside else newer(path)[0]
+
+
+def git_tracked(path: str) -> bool:
+    """Does git track any file inside `path`?
+
+    `build`, `dist`, `out`, `target` are matched by name alone, and some repos
+    commit them (data exports, a published dist). Those are source, not
+    rebuildable output, so they are never deleted.
+    """
+    try:
+        r = subprocess.run(["git", "-C", path, "ls-files", "-z", "--", "."],
+                           capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and bool(r.stdout)
+
+
 def do_clean(args):
     data = load_scan()
     if not data:
@@ -1014,6 +1121,24 @@ def do_clean(args):
     tiers = set(args.tier.split(",")) if args.tier else None
     picks = select(data, cats, tiers, args.older, parse_size(args.min),
                    load_ignores(args.exclude))
+    if args.older:
+        # --older was answered from the cached scan, which may be weeks old.
+        # A project picked up again since then is not "untouched for N days".
+        cutoff = time.time() - args.older * 86400
+        fresh = [p for p in picks if not (p.cat in NAME_RULE_CATS
+                                          and touched_since(p.path, cutoff))]
+        if len(fresh) < len(picks):
+            print(f"  {C['yel']}skipping {len(picks) - len(fresh)}{C['r']} "
+                  f"{C['gry']}touched since the scan — run diskscope scan "
+                  f"to refresh{C['r']}")
+        picks = fresh
+    tracked = [p for p in picks if p.cat in NAME_RULE_CATS and git_tracked(p.path)]
+    if tracked:
+        print(f"  {C['yel']}skipping {len(tracked)}{C['r']} "
+              f"{C['gry']}holding files tracked in git:{C['r']}")
+        for p in tracked[:5]:
+            print(f"     {C['gry']}{tilde(p.path)}{C['r']}")
+        picks = [p for p in picks if p not in tracked]
     if not picks:
         print(f"  {C['grn']}nothing matches those filters{C['r']}")
         return 0
@@ -1056,10 +1181,15 @@ def do_clean(args):
 
     freed = 0
     failed = 0
+    gone = set()
+    tty = sys.stderr.isatty()
     for i, p in enumerate(picks, 1):
-        if not os.path.isdir(p.path):
+        # A real directory, still: if the path became a symlink since the scan,
+        # emptying "it" would empty whatever the link points at.
+        if os.path.islink(p.path) or not os.path.isdir(p.path):
             continue
-        sys.stderr.write(f"\r\033[K  removing {i}/{len(picks)}  {tilde(p.path)[:60]}")
+        if tty:
+            sys.stderr.write(f"\r\033[K  removing {i}/{len(picks)}  {tilde(p.path)[:60]}")
         try:
             if p.cat == "trash":
                 for e in os.scandir(p.path):     # empty it, keep the folder
@@ -1068,17 +1198,22 @@ def do_clean(args):
             else:
                 shutil.rmtree(p.path)
             freed += p.size
+            gone.add(p.path)
         except Exception:
             failed += 1
-    sys.stderr.write("\r\033[K")
+    if tty:
+        sys.stderr.write("\r\033[K")
 
     print(f"  {C['grn']}freed ~{human(freed)}{C['r']}"
           + (f"  {C['yel']}({failed} failed — permissions or in use){C['r']}" if failed else ""))
     v = volume_info()
     print(f"  {C['gry']}{human(v['free'])} free now{C['r']}\n")
-    # The cached scan is stale the moment we delete something.
+    # The cached scan is stale the moment we delete something. (`gone` and not
+    # just "does it still exist": an emptied Trash is still a folder.)
     data["items"] = [it.to_json() for it in items_of(data)
-                     if os.path.exists(it.path)]
+                     if it.path not in gone and os.path.exists(it.path)]
+    data["tree"] = [t for t in data.get("tree", []) if os.path.exists(t[0])]
+    data["volume"] = v
     save_scan(data)
     return 0
 
@@ -1089,7 +1224,13 @@ DEFAULT_ROOTS = [HOME, "/Applications", "/Library/Caches", "/opt/homebrew"]
 
 def do_scan(args) -> dict:
     roots = args.paths or DEFAULT_ROOTS
-    data = scan(roots, parse_size(args.min), apparent=args.apparent, jobs=args.jobs)
+    for r in args.paths:
+        # Otherwise a mistyped path scans nothing, reports "nothing
+        # reclaimable" and replaces the cached scan with that.
+        if not os.path.isdir(os.path.expanduser(r)):
+            sys.exit(f"diskscope: {r}: not a folder")
+    data = scan(roots, parse_size(args.min), apparent=args.apparent,
+                jobs=max(1, args.jobs))
     save_scan(data)
     return data
 
@@ -1125,7 +1266,8 @@ def main(argv=None):
 
     def add_scan_flags(sp):
         sp.add_argument("paths", nargs="*", help="folders to scan (default: home, /Applications, caches)")
-        sp.add_argument("--min", default="50M", help="ignore folders under this size (default 50M)")
+        sp.add_argument("--min", default="50M", type=parse_size,
+                        help="ignore folders under this size (default 50M)")
         sp.add_argument("--apparent", action="store_true", help="use file sizes, not disk blocks")
         sp.add_argument("--jobs", type=int, default=8, help="parallel workers (default 8)")
 
@@ -1151,7 +1293,8 @@ def main(argv=None):
 
     sp = sub.add_parser("dupes", help="find identical files")
     sp.add_argument("paths", nargs="*", help="where to look (default: your home folder)")
-    sp.add_argument("--min", default="1M", help="ignore files under this size (default 1M)")
+    sp.add_argument("--min", default="1M", type=parse_size,
+                    help="ignore files under this size (default 1M)")
     sp.add_argument("-n", type=int, default=12, help="groups to print")
     sp.add_argument("--cached", action="store_true", help="reuse the last dupe scan")
 
@@ -1159,9 +1302,10 @@ def main(argv=None):
     sp.add_argument("--apply", action="store_true", help="actually delete")
     sp.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
     sp.add_argument("--only", help="categories, comma separated (node_modules,build,…)")
-    sp.add_argument("--tier", help="safe / rebuild / review")
+    sp.add_argument("--tier", help="safe / rebuild (review items are never deleted)")
     sp.add_argument("--older", type=int, default=0, help="only if untouched for N days")
-    sp.add_argument("--min", default="0", help="only items above this size")
+    sp.add_argument("--min", default="0", type=parse_size,
+                    help="only items above this size")
     sp.add_argument("--all", action="store_true", help="list every match")
     sp.add_argument("--exclude", action="append", default=[], metavar="PATTERN",
                     help="skip paths containing this (or matching a glob); "
@@ -1179,6 +1323,10 @@ def main(argv=None):
         # Bare `diskscope`: scan, then show everything.
         args = p.parse_args(["scan"] + (extra or []))
         args.cmd = "scan"
+    elif extra:
+        # A typo must stop the run, not be dropped: `clean --tiers safe
+        # --apply` would otherwise delete every tier.
+        p.error("unrecognized arguments: " + " ".join(extra))
 
     if args.cmd == "scan":
         data = do_scan(args)
@@ -1293,7 +1441,13 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.setrecursionlimit(20000)
-        sys.exit(main())
+        rc = main()
+        sys.stdout.flush()
+        sys.exit(rc)
     except KeyboardInterrupt:
         sys.stderr.write("\r\033[K  interrupted\n")
         sys.exit(130)
+    except BrokenPipeError:
+        # `diskscope tree | head`: the reader left early, which is not an error.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(141)

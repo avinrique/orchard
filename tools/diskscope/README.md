@@ -112,13 +112,17 @@ Every reclaimable folder is tagged, and the tag drives what `clean` will touch:
 | `rebuild` | one command restores it | `node_modules`, virtualenvs, `dist`/`build`/`.next`/`target` |
 | `review` | might be real data | Docker disk image, Ollama models, iOS backups, Xcode archives, Mail |
 
-`clean` refuses to delete `review` items no matter what flags you pass — it
-prints the right command instead (`docker system prune`, `ollama rm`, …).
+`clean` refuses to delete `review` items no matter what flags you pass — `junk`
+marks them `[manual]` and prints the right command instead (`docker system
+prune`, `ollama rm`, …).
 It also refuses anything outside your home directory, and never touches a
 `node_modules` / `build` / `venv` that belongs to installed software — editor
-extensions (VS Code, Cursor…), Claude Desktop extensions, global npm installs
-or `.app` bundles. Those only look like project output; deleting them breaks
-the app.
+extensions (VS Code, Cursor…), Claude Desktop extensions, global npm installs,
+Homebrew packages or `.app` bundles. Those only look like project output;
+deleting them breaks the app. A `build` / `dist` / `out` / `target` that holds
+files tracked in git is skipped too: someone committed it, so it is source.
+(A folder like that outside any git repo can't be told apart — check
+`clean`'s dry-run list before adding `--apply`.)
 
 Staleness comes from sibling activity, not the folder's own mtime: a
 `node_modules` is "idle 90d" when nothing else in the project has been touched
@@ -137,7 +141,7 @@ dsk clean --only node_modules --older 90 --apply
 dsk report                            # tick boxes, copy the rm -rf lines
 ```
 
-Filters: `--only <categories>` `--tier safe|rebuild|review` `--older N`
+Filters: `--only <categories>` `--tier safe|rebuild` `--older N`
 `--min 500M` `--exclude <pattern>` `--all`.
 
 Keep things out permanently with `~/.config/diskscope/ignore` — one pattern

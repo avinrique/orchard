@@ -7,6 +7,7 @@ import webbrowser
 from pathlib import Path
 
 import mdv_tui
+from textual.widgets import Markdown
 from mdv_tui import MdvTuiApp, _preprocess
 
 PASS = []
@@ -91,11 +92,32 @@ async def main():
         spaced = tmp / "my dir"
         spaced.mkdir()
         (spaced / "a b.md").write_text("# Spaced\n")
-        await app.handle_link("my%20dir/a%20b.md")
+        # the way a click arrives: Textual decodes the href in LinkClicked
+        document = app.viewer.document
+        document.post_message(
+            Markdown.LinkClicked(document, "my%20dir/a%20b.md"))
         await pilot.pause()
         check("percent-encoded link opens", app.title == "a b.md")
         await pilot.press("backspace")
         await pilot.pause()
+
+        # a literal % in a file name must survive (no second decode)
+        (tmp / "50%faster.md").write_text("# Percent\n")
+        document.post_message(
+            Markdown.LinkClicked(document, "50%25faster.md"))
+        await pilot.pause()
+        check("literal % in a file name opens", app.title == "50%faster.md")
+        await pilot.press("backspace")
+        await pilot.pause()
+
+        # a clicked external link must not reach MarkdownViewer's own
+        # handler, which treats every href as a file and crashes
+        opened.clear()
+        document.post_message(
+            Markdown.LinkClicked(document, "https://example.com/x"))
+        await pilot.pause()
+        check("clicked external link -> browser, app alive",
+              opened == ["https://example.com/x"] and app.title == "main.md")
 
         await app.handle_link("nope.md")  # must not crash
         check("broken link survives", app.title == "main.md")

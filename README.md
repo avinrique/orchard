@@ -83,7 +83,7 @@ dev size                # projects ranked by disk usage
 dev context             # compact JSON snapshot for AI agents
 ```
 
-Also includes an **MCP server** that gives Claude and other agents about 40 tools
+Also includes an **MCP server** that gives Claude and other agents 35 tools
 (services, ports, projects, logs, system), a frosted-glass Electron overlay and
 a Hammerspoon HUD. → [tools/dev](tools/dev/README.md)
 
@@ -158,9 +158,11 @@ orchard update     # git pull + re-run the installer
 
 ## Safety notes
 
-- **Nothing deletes or kills without asking.** `diskscope clean` and
-  `memscope free` are dry runs until you add `--apply`, and then they still
-  confirm.
+- **Deleting and killing are opt-in.** `diskscope clean` and `memscope free`
+  are dry runs until you add `--apply`, and then they still confirm (unless you
+  also pass `--yes`). `dev clean` is a preview until you add `-f`, which then
+  runs without a further prompt, and in dev's Ports menu pressing Enter on a
+  port kills that process.
 - **dev's cloud helpers** read `~/.ssh/config` and PEM keys from your cloud
   directory to build `ssh` commands. They're local only, but think about which
   agents you give the MCP server to.

@@ -30,39 +30,59 @@ speak:type lines, hear them (macOS say)
 cctok:Claude Code token usage — per project, session, statusline
 term:local terminal agent on Ollama"
 
-# state <name> — own: the command on PATH is orchard's · other: a different
-# command has that name · none: nothing does
-state() {
-  p="$(command -v "$1" 2>/dev/null)" || { echo none; return; }
-  case "$p" in /*) ;; *) echo other; return ;; esac   # alias or shell function
+# ours <name> <path> — true when <path> resolves into this clone (or, for
+# term, into uv's the-term tool)
+ours() {
+  p="$2"
   while [ -L "$p" ]; do
     l="$(readlink "$p")"
     case "$l" in /*) p="$l" ;; *) p="$(dirname "$p")/$l" ;; esac
   done
-  p="$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)/$(basename "$p")"
+  p="$(cd "$(dirname "$p")" 2>/dev/null && /bin/pwd -P)/$(basename "$p")"
   case "$p" in
-    "$(cd "$ROOT" && pwd -P)"/*) echo own ;;
-    */the-term/*) [ "$1" = term ] && echo own || echo other ;;   # uv tool
-    *) echo other ;;
+    "$(cd "$ROOT" && /bin/pwd -P)"/*) return 0 ;;
+    */the-term/*) [ "$1" = term ] ;;   # uv tool
+    *) return 1 ;;
   esac
+}
+
+# state <name> — own: the command on PATH is orchard's · shadowed: orchard's
+# is installed but a same-named command in an earlier PATH directory wins ·
+# other: a different command has that name · none: nothing does
+state() {
+  p="$(command -v "$1" 2>/dev/null)" || { echo none; return; }
+  case "$p" in /*) ;; *) echo other; return ;; esac   # alias or shell function
+  if ours "$1" "$p"; then echo own; return; fi
+  oldifs="$IFS"; IFS=:
+  for d in $PATH; do
+    IFS="$oldifs"
+    if [ -n "$d" ] && [ -x "$d/$1" ] && ours "$1" "$d/$1"; then echo shadowed; return; fi
+  done
+  IFS="$oldifs"
+  echo other
 }
 
 list() {
   printf "\n  ${B}orchard${N} ${D}· mac dev toolkit · %s${N}\n\n" "$ROOT"
-  shadowed=0
+  other=""; shadowed=""
   while IFS=: read -r name desc; do
     case "$(state "$name")" in
-      own)   mark="${G}●${N}" ;;
-      other) mark="${Y}◐${N}"; shadowed=1 ;;
-      *)     mark="${D}○${N}" ;;
+      own)      mark="${G}●${N}" ;;
+      other)    mark="${Y}◐${N}"; other="$other $name" ;;
+      shadowed) mark="${Y}◐${N}"; shadowed="$shadowed $name" ;;
+      *)        mark="${D}○${N}" ;;
     esac
     printf "   %s %-10s ${D}%s${N}\n" "$mark" "$name" "$desc"
   done <<EOF
 $TOOLS
 EOF
-  if [ "$shadowed" = 1 ]; then
-    printf "\n  ${Y}◐${N} ${D}a different command with this name comes first on your PATH;${N}\n"
-    printf "    ${D}orchard <tool> still runs orchard's · FORCE=1 %s/install.sh <tool> replaces it${N}\n" "$ROOT"
+  if [ -n "$other" ]; then
+    printf "\n  ${Y}◐${N}${D}%s: a different command has this name. FORCE=1 %s/install.sh <tool>${N}\n" "$other" "$ROOT"
+    printf "    ${D}replaces it if it sits in the install dir; orchard <tool> runs orchard's either way (not term)${N}\n"
+  fi
+  if [ -n "$shadowed" ]; then
+    printf "\n  ${Y}◐${N}${D}%s: installed, but a same-named command earlier on your PATH wins.${N}\n" "$shadowed"
+    printf "    ${D}put orchard's install dir ahead of it on PATH, or use orchard <tool>${N}\n"
   fi
   printf "\n  ${D}orchard <tool> …   orchard doctor   orchard update   %s/install.sh [tool]${N}\n\n" "$ROOT"
 }
@@ -71,6 +91,11 @@ doctor() {
   printf "\n  ${B}orchard doctor${N}\n\n"
   for dep in zsh python3 node npm ollama docker uv brew git; do
     if command -v "$dep" >/dev/null 2>&1; then
+      if [ "$dep" = python3 ] && ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+        printf "   ${Y}!${N} %-8s ${D}%s is %s — mdv, ss, tts/stt need 3.10+ (install with PYTHON=/path/to/newer/python3)${N}\n" \
+          "$dep" "$(command -v "$dep")" "$(python3 -V 2>&1)"
+        continue
+      fi
       printf "   ${G}✓${N} %-8s ${D}%s${N}\n" "$dep" "$(command -v "$dep")"
     else
       printf "   ${Y}○${N} %-8s ${D}not found${N}\n" "$dep"

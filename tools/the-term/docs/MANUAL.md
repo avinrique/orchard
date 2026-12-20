@@ -86,8 +86,8 @@ Every command is risk-classified:
 | Level | Examples | Behaviour |
 |---|---|---|
 | **read-only** | `ls`, `git status`, `docker ps`, `lsof -i :3000`, `find … \| xargs wc -l` | runs automatically |
-| **mutating** | `git commit`, `npm install`, `curl`, writing redirects | asks first |
-| **danger** | `rm`, `dd`, `sudo`, `git push`, `curl \| sh`, `$(…)`, fork bombs | always asks, even in `/yolo` |
+| **mutating** | `git commit`, `npm install`, `curl`, writing redirects, `$(…)` | asks first |
+| **danger** | `rm`, `dd`, `sudo`, `git push`, `curl \| sh`, fork bombs | always asks, even in `/yolo` |
 
 File writes (`write_file` / `apply_edit`) show a **diff** and confirm; writes to
 sensitive paths (`~/.ssh`, `~/.zshrc`, `/etc`, `*.pem`, config) always confirm.
@@ -171,14 +171,15 @@ Storage: `~/.the_term/lessons.jsonl` (plain text — you can edit it by hand).
 
 ## 8. Efficiency & battery
 
-Default is battery-friendly: the model unloads after each turn, and Ollama is
-started with Flash-Attention + q8_0 KV-cache.
+By default the model stays loaded for 5 minutes after a call (`keep_alive: "5m"`;
+Ollama unloads it once idle), and Ollama is started with Flash-Attention + q8_0
+KV-cache.
 
 - `term doctor` — see current model, what's loaded, and battery state.
 - `/lite` — drop to the 3B model (≈2.4 GB vs 4.9 GB) for speed/power.
 - `/sleep` — unload models right now.
-- Prefer to keep it warm? Set `keep_alive` to `"2m"` in config (fewer reloads,
-  more idle RAM).
+- Lowest idle RAM? Set `keep_alive` to `"0"` in config (unloads after every turn;
+  reloads ~2-4s on the next one).
 
 ---
 
@@ -190,14 +191,14 @@ back to defaults). Notable keys:
 | Key | Default | Meaning |
 |---|---|---|
 | `chat_model` / `lite_model` | `qwen2.5:latest` / `qwen2.5:3b` | main / `/lite` model |
-| `embed_model` / `vision_model` | `nomic-embed-text:latest` / `llava:7b` | RAG / vision |
+| `embed_model` / `vision_model` | `nomic-embed-text:latest` / `moondream:latest` | RAG / vision |
 | `num_ctx` | `8192` | context window (KV RAM scales with it) |
 | `num_predict` | `1024` | max tokens per reply (battery lever) |
 | `temperature` | `0.2` | low = reliable tool calls |
-| `keep_alive` | `"0"` | `"0"` unload each turn · `"2m"` stay warm |
+| `keep_alive` | `"5m"` | `"0"` unload each turn · `"5m"` stay warm |
 | `flash_attention` / `kv_cache_type` | `true` / `q8_0` | Metal tuning (applied when the app starts Ollama) |
 | `auto_run` | `readonly` | `readonly` · `all` · `none` |
-| `planning` | `auto` | `auto` (plan multi-step) · `off` |
+| `planning` | `off` | `off` (the tool loop chains steps) · `auto` (pre-plan multi-step requests) |
 | `allow_file_edits` / `allow_vision` | `true` / `true` | expose those tools |
 | `memory_enabled` / `lessons_enabled` | `true` / `true` | memory / learning |
 | `sources` | devtools.json, CLAUDE.md, ~/projects | what gets indexed |

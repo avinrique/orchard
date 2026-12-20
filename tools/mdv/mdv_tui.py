@@ -162,6 +162,7 @@ class MdvViewer(MarkdownViewer):
     async def _on_markdown_link_clicked(
             self, message: Markdown.LinkClicked) -> None:
         message.stop()
+        message.prevent_default()  # else MarkdownViewer's own handler runs too
         await self.app.handle_link(message.href)
 
 
@@ -240,7 +241,7 @@ class MdvTuiApp(App):
             webbrowser.open(href)
             return
         target, _, fragment = href.partition("#")
-        path = (self._path.parent / unquote(target)).resolve()
+        path = (self._path.parent / target).resolve()
         if path.suffix.lower() in MD_SUFFIXES and path.is_file():
             self._history.append((self._path, self.viewer.scroll_y))
             await self._load(path)

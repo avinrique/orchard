@@ -46,7 +46,7 @@ You used `lsof -i :11434` earlier to see what was on that port.
   project type, files), the **machine** card, date, and cwd.
 - **Safe by default** — read-only commands auto-run; state-changing ones ask; destructive
   ones always ask, even in yolo. File writes to sensitive paths always confirm.
-- **Efficient on battery** — unloads the model after each turn, Flash-Attention +
+- **Efficient on battery** — model unloads when idle (`keep_alive`), Flash-Attention +
   q8_0 KV-cache, bounded generation. `term doctor` shows the posture.
 
 ---
@@ -58,7 +58,7 @@ You used `lsof -i :11434` earlier to see what was on that port.
 | chat / agent | `qwen2.5:latest` (7B) | native Ollama tool-calling |
 | lite (`/lite`) | `qwen2.5:3b` | ~half the RAM/power on demand |
 | embeddings | `nomic-embed-text` | RAG (cookbook, memory) |
-| vision | `llava:7b` | `describe_image` |
+| vision | `moondream:latest` | `describe_image` (small enough to sit beside the chat model) |
 | fallback | `qwen2.5:latest` | tool-calling capable (dolphin3 is **not**) |
 
 ---
@@ -110,8 +110,8 @@ Full command + slash-command reference, config, and workflows are in the
 | Level | Examples | Behaviour |
 |---|---|---|
 | read-only | `ls`, `git status`, `docker ps`, `lsof`, `find … \| xargs wc -l` | auto-runs |
-| mutating | `git commit`, `npm install`, `curl`, writing redirects | asks first |
-| danger | `rm`, `dd`, `sudo`, `git push`, `curl \| sh`, `$(…)`, fork bombs | always asks, even in `/yolo` |
+| mutating | `git commit`, `npm install`, `curl`, writing redirects, `$(…)` | asks first |
+| danger | `rm`, `dd`, `sudo`, `git push`, `curl \| sh`, fork bombs | always asks, even in `/yolo` |
 
 The classifier parses pipelines, redirects, `xargs` targets, command substitution
 and subcommand allowlists — not just the first word. Anything it can't prove

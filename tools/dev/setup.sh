@@ -58,10 +58,12 @@ if command -v docker &>/dev/null || [ -d "/Applications/Docker.app" ]; then
     services+='{"name":"docker","type":"desktop","app":"Docker","check":"pgrep -x com.docker.backend","port":""},'
 fi
 
-# Ollama
+# Ollama — a `process` run via `ollama serve`, same as dev.sh's built-in default
+# and config.example.json. NOT `brew`: `brew services start` would register it
+# to auto-start at every login, and fails outright for a non-Homebrew install.
 if command -v ollama &>/dev/null; then
     echo "  ${GREEN}✓${NC}  Ollama"
-    services+='{"name":"ollama","type":"brew","port":"11434","check":"pgrep -x ollama","log":"/opt/homebrew/var/log/ollama.log"},'
+    services+='{"name":"ollama","type":"process","port":"11434","check":"pgrep -x ollama","start_cmd":"ollama serve","log":"~/.ollama/logs/server.log"},'
 fi
 
 # Check Docker containers

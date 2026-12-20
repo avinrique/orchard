@@ -5,13 +5,13 @@
 #   ./install.sh                 core: orchard dev diskscope memscope mdv ss speak cctok
 #   ./install.sh all             core + voice (tts, stt) + the-term + dev's MCP server
 #   ./install.sh mdv voice       just these
-#   ./install.sh --uninstall     remove the links orchard created
+#   ./install.sh --uninstall     remove the links orchard created (and the term uv tool)
 #
 # Env: BIN_DIR (default ~/.local/bin), PYTHON (default python3), FORCE=1 to
 # replace existing commands with the same name.
 set -e
 
-ROOT="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$(dirname "$0")" && /bin/pwd -P)"
 BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
 PYTHON="${PYTHON:-python3}"
 
@@ -30,37 +30,55 @@ if [ "$(uname -s)" != "Darwin" ]; then
   warn "orchard is built for macOS — some tools will not work on $(uname -s)"
 fi
 
+# phys <absolute path> — the same path with its directory resolved through
+# symlinks; fails (prints nothing) for a relative path or a missing directory
+phys() {
+  case "$1" in /*) ;; *) return 1 ;; esac
+  pd="$(cd "$(dirname "$1")" 2>/dev/null && /bin/pwd -P)" || return 1
+  printf '%s/%s\n' "$pd" "$(basename "$1")"
+}
+
 # link <command name> <target inside the repo>
 link() {
   name="$1"; target="$2"; dest="$BIN_DIR/$name"
-  if [ -L "$dest" ] && [ "$(readlink "$dest")" = "$target" ]; then
+  if [ -L "$dest" ] && [ "$(phys "$(readlink "$dest")")" = "$target" ]; then
     ok "$name ${D}(already linked)${N}"; return 0
   fi
-  if [ -e "$dest" ] || [ -L "$dest" ]; then
+  if [ -L "$dest" ] && [ ! -e "$dest" ]; then
+    # dangling link (e.g. to a clone that has moved): not a command, nothing to keep
+    rm "$dest" || { fail "$name: cannot remove $dest"; return 1; }
+  elif [ -e "$dest" ]; then
     if [ "${FORCE:-0}" != "1" ]; then
       warn "$name: $dest already exists — skipped (FORCE=1 to replace)"
       return 0
     fi
-    mv "$dest" "$dest.orchard-backup"
+    if [ -e "$dest.orchard-backup" ] || [ -L "$dest.orchard-backup" ]; then
+      fail "$name: $dest.orchard-backup is already there — not overwriting it; move it away and re-run"
+      return 1
+    fi
+    mv "$dest" "$dest.orchard-backup" || { fail "$name: cannot move $dest aside"; return 1; }
     warn "$name: moved existing command to $dest.orchard-backup"
   fi
-  ln -s "$target" "$dest"
+  ln -s "$target" "$dest" || { fail "$name: cannot create $dest"; return 1; }
   ok "$name → ${D}${target#"$ROOT"/}${N}"
 }
 
 # venv <tool dir> — private virtualenv from tools/<dir>/requirements.txt
 venv() {
   dir="$ROOT/tools/$1"
-  if ! command -v "$PYTHON" >/dev/null 2>&1; then
-    fail "$1: $PYTHON not found"; return 1
-  fi
-  if ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
-    fail "$1: needs Python 3.10+, but $PYTHON is $("$PYTHON" -V 2>&1) — set PYTHON=/path/to/newer/python3"
-    return 1
-  fi
-  if [ ! -x "$dir/.venv/bin/python" ]; then
+  pyok='import sys; sys.exit(sys.version_info < (3, 10))'
+  # $PYTHON only matters when the venv has to be (re)built: none yet, or one
+  # whose interpreter is gone or older than 3.10
+  if ! "$dir/.venv/bin/python" -c "$pyok" 2>/dev/null; then
+    if ! command -v "$PYTHON" >/dev/null 2>&1; then
+      fail "$1: $PYTHON not found"; return 1
+    fi
+    if ! "$PYTHON" -c "$pyok" 2>/dev/null; then
+      fail "$1: needs Python 3.10+, but $PYTHON is $("$PYTHON" -V 2>&1) — set PYTHON=/path/to/newer/python3"
+      return 1
+    fi
     printf "  ${D}creating venv for %s…${N}\n" "$1"
-    "$PYTHON" -m venv "$dir/.venv"
+    "$PYTHON" -m venv --clear "$dir/.venv" || { fail "$1: could not create the venv"; return 1; }
   fi
   "$dir/.venv/bin/python" -m pip install -q --upgrade pip >/dev/null
   if "$dir/.venv/bin/python" -m pip install -q -r "$dir/requirements.txt"; then
@@ -76,7 +94,8 @@ install_tool() {
     dev)       link dev "$ROOT/tools/dev/dev.sh"
                command -v zsh >/dev/null || warn "dev needs zsh"
                printf "    ${D}optional config wizard: %s/tools/dev/setup.sh${N}\n" "$ROOT" ;;
-    diskscope) link diskscope "$ROOT/tools/diskscope/diskscope.py" ;;
+    diskscope) link diskscope "$ROOT/tools/diskscope/diskscope.py" &&
+               link dsk "$ROOT/tools/diskscope/diskscope.py" ;;   # the short name its README uses
     memscope)  link memscope "$ROOT/tools/memscope/memscope.py" ;;
     speak)     link speak "$ROOT/tools/voice/speak" ;;
     cctok|tokens)
@@ -96,10 +115,10 @@ install_tool() {
                fi ;;
     mdv)       venv mdv && link mdv "$ROOT/bin/mdv" ;;
     ss|ss-agent)
-               venv ss-agent && link ss "$ROOT/bin/ss"
+               venv ss-agent && link ss "$ROOT/bin/ss" || return 1
                command -v ollama >/dev/null || warn "ss needs Ollama + a vision model (ollama pull llava:7b)" ;;
     voice|tts|stt)
-               venv voice && link tts "$ROOT/bin/tts" && link stt "$ROOT/bin/stt"
+               venv voice && link tts "$ROOT/bin/tts" && link stt "$ROOT/bin/stt" || return 1
                kdir="${KOKORO_DIR:-$HOME/models/kokoro}"
                if [ ! -f "$kdir/kokoro-v1.0.onnx" ]; then
                  warn "tts needs the Kokoro model files in $kdir:"
@@ -134,18 +153,32 @@ install_tool() {
 uninstall() {
   # take cctok's statusline/hook out of Claude Code before its link goes
   if [ -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" ]; then
-    "$ROOT/tools/cctok/cctok" setup --remove >/dev/null 2>&1 && ok "removed cctok from Claude Code settings"
+    if out="$("$ROOT/tools/cctok/cctok" setup --remove 2>&1)"; then
+      case "$out" in
+        "nothing to remove"*) ;;
+        *) ok "removed cctok from Claude Code settings" ;;
+      esac
+    else
+      printf '%s\n' "$out" | tail -3 | sed 's/^/    /'
+      warn "cctok: couldn't clean Claude Code settings — run: $ROOT/tools/cctok/cctok setup --remove"
+    fi
   fi
   for f in "$BIN_DIR"/*; do
     [ -L "$f" ] || continue
-    case "$(readlink "$f")" in
+    case "$(phys "$(readlink "$f")")" in
       "$ROOT"/*) rm "$f"; ok "removed $(basename "$f")"
                  if [ -e "$f.orchard-backup" ] || [ -L "$f.orchard-backup" ]; then
                    mv "$f.orchard-backup" "$f"; ok "restored your previous $(basename "$f")"
                  fi ;;
     esac
   done
-  command -v uv >/dev/null 2>&1 && uv tool uninstall the-term >/dev/null 2>&1 || true
+  if command -v uv >/dev/null 2>&1 && uv tool list 2>/dev/null | grep -q '^the-term '; then
+    if uv tool uninstall the-term >/dev/null 2>&1; then
+      ok "removed term (uv tool)"
+    else
+      warn "term: couldn't remove the uv tool — run: uv tool uninstall the-term"
+    fi
+  fi
 }
 
 printf "\n  ${B}orchard${N} ${D}· %s${N}\n\n" "$ROOT"

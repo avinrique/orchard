@@ -1,7 +1,10 @@
 -- Example wiring for ~/.hammerspoon/init.lua.
 -- No symlink needed: the line below points package.path straight at the repo
--- (orchard/tools/dev/hammerspoon; set ORCHARD_HOME if it isn't ~/orchard). Append these two lines to your real init.lua and
--- pick "Reload Config" in the Hammerspoon menu.
+-- (orchard/tools/dev/hammerspoon). If your clone isn't at ~/orchard, edit the
+-- path below: Hammerspoon is a GUI app and doesn't see variables exported in your
+-- shell rc, so ORCHARD_HOME only takes effect if set with `launchctl setenv`.
+-- Append these lines to your real init.lua and pick "Reload Config" in the
+-- Hammerspoon menu.
 
 local orchard = os.getenv("ORCHARD_HOME") or (os.getenv("HOME") .. "/orchard")
 package.path = package.path .. ";" .. orchard .. "/tools/dev/hammerspoon/?.lua"

@@ -86,13 +86,29 @@ class Api:
     def remove_files(self, paths):
         """Delete duplicate copies — never the one marked keep."""
         removable = {}
+        keeper = {}
         for g in (self.dupes or {}).get("groups", []):
             for p in g["paths"][1:]:          # index 0 is the copy we keep
                 removable[p] = g["size"]
+                keeper[p] = g["paths"][0]
+        ts = (self.dupes or {}).get("ts", 0)
+
+        def unchanged(p, size):
+            # The hunt may be days old: only a file that is still the size it
+            # was, and untouched since, is still known to be a duplicate.
+            try:
+                st = os.lstat(p)
+            except OSError:
+                return False
+            return st.st_size == size and st.st_mtime <= ts
+
         freed = failed = 0
         for p in paths:
             if p not in removable or not p.startswith(HOME + "/") or not os.path.isfile(p):
                 failed += 1
+                continue
+            if not (unchanged(p, removable[p]) and unchanged(keeper[p], removable[p])):
+                failed += 1                   # never delete what may be the last copy
                 continue
             try:
                 os.unlink(p)
@@ -123,12 +139,16 @@ class Api:
         allowed = {i["raw"]: i for i in (self.data or {}).get("items", [])
                    if not i["manual"]}
         freed = failed = 0
+        gone = set()
         for p in paths:
             item = allowed.get(p)
             # Three independent guards: it was on the list, it is inside the
-            # home directory, and it is still a real directory.
-            if not item or not p.startswith(HOME + "/") or not os.path.isdir(p):
-                failed += 1
+            # home directory, and it is still a real directory (not a link to
+            # one — emptying that would empty whatever it points at).
+            if (not item or not p.startswith(HOME + "/")
+                    or os.path.islink(p) or not os.path.isdir(p)
+                    or (item.get("cat") in ds.NAME_RULE_CATS and ds.git_tracked(p))):
+                failed += 1                   # committed files are source, not output
                 continue
             try:
                 if item["cat"] == "trash":
@@ -138,12 +158,15 @@ class Api:
                 else:
                     shutil.rmtree(p)
                 freed += item["size"]
+                gone.add(p)
             except Exception:
                 failed += 1
 
         # Rebuild the view model from what survived, and refresh free space.
+        # (`gone` as well as "still exists": an emptied Trash is still a folder.)
         if self.raw:
-            self.raw["items"] = [a for a in self.raw["items"] if os.path.exists(a[0])]
+            self.raw["items"] = [a for a in self.raw["items"]
+                                 if a[0] not in gone and os.path.exists(a[0])]
             self.raw["tree"] = [t for t in self.raw.get("tree", []) if os.path.exists(t[0])]
             self.raw["volume"] = ds.volume_info()
             ds.save_scan(self.raw)

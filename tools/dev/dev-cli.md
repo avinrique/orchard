@@ -7,7 +7,7 @@
 | Service | Runtime | Port | Dependencies |
 |---------|---------|------|-------------|
 | Docker | Desktop app | — | None |
-| Ollama | Homebrew service | 11434 | None |
+| Ollama | Process (`ollama serve`) | 11434 | None |
 | MongoDB | Docker container | 27017 | Docker |
 | n8n | Docker container | 5678 | Docker |
 
@@ -46,6 +46,8 @@ dev system                # CPU, RAM, disk snapshot
 dev system live           # live monitor (2s refresh, Ctrl+C to exit)
 dev top                   # live process monitor
 dev disk                  # disk usage breakdown
+dev tokens [today|7d]     # Claude Code tokens per folder (needs cctok)
+dev tokens list           # flat per-project table (also: sessions, now, limits)
 dev ip                    # network info
 dev docker stats          # container stats
 ```
@@ -91,6 +93,7 @@ Navigation: `↑↓` navigate, `→`/`Enter` select, `←`/`q` back
 ├── Network           IP, WiFi, Tailscale
 ├── System            live CPU/RAM/disk monitor
 ├── Disk              storage breakdown
+├── Claude Tokens     Claude Code tokens per folder / session
 ├── n8n               workflows, logs, browser
 ├── Doctor            health check
 ├── Info              full env snapshot

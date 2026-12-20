@@ -128,6 +128,8 @@ dev system                # CPU, RAM, disk
 dev system live           # live monitor (2s refresh)
 dev top                   # process monitor
 dev disk                  # disk usage breakdown
+dev tokens [today|7d]     # Claude Code tokens per folder (needs cctok)
+dev tokens list           # flat per-project table (also: sessions, now, limits)
 dev ip                    # network info
 dev docker stats          # container stats
 ```
@@ -156,7 +158,7 @@ dev deploy [prod]         # Vercel deploy
 
 ## Interactive TUI
 
-`dev` without arguments opens a full menu with arrow-key navigation (14 sections). `q` to go back, `Ctrl+C` to exit.
+`dev` without arguments opens a full menu with arrow-key navigation (15 sections). `q` to go back, `Ctrl+C` to exit.
 
 ## MCP Server
 
@@ -199,17 +201,17 @@ npm start
 
 **Console panel:** the CONSOLE panel at the bottom runs any `dev` subcommand — `status`, `port check 3000`, `dirty`, `doctor`, `clean`, `open foo`, `help`, etc. — and prints the output inline. `↑/↓` walks history, `Ctrl+L` or `clear` wipes the output. Shell metacharacters are rejected (this is the `dev` CLI, not a free-form shell). Long-running commands like `system live` or `logs -f` won't stream — they'll buffer and time out at 60s; use the terminal for those.
 
-Drag the title bar to move. Window position resets on each launch. Override the `dev` binary path with `DEV_BIN=/path/to/dev npm start` if it isn't at `~/.local/bin/dev`.
+Drag the title bar to move. Window position resets on each launch. The overlay runs the `dev.sh` it ships next to; to point it at a different one, start it with `DEV_BIN=/path/to/dev npm start`.
 
 ### Alternative: Hammerspoon HUD
 
-`hammerspoon/dev-hud.lua` is a zero-Electron fallback — a translucent canvas overlay (no real frosted blur) that's faster to install if you already use Hammerspoon. No symlink needed: append the two lines from `hammerspoon/init.example.lua` to your `~/.hammerspoon/init.lua` (its `package.path` points at `ORCHARD_HOME/tools/dev/hammerspoon`), then "Reload Config". Default hotkey: `Cmd+Ctrl+J` (`Cmd+Ctrl+D` is reserved by macOS for Look Up).
+`hammerspoon/dev-hud.lua` is a zero-Electron fallback — a translucent canvas overlay (no real frosted blur) that's faster to install if you already use Hammerspoon. No symlink needed: append the two lines from `hammerspoon/init.example.lua` to your `~/.hammerspoon/init.lua` (its `package.path` points at `~/orchard/tools/dev/hammerspoon` — edit that path if your clone lives elsewhere), then "Reload Config". Default hotkey: `Cmd+Ctrl+J` (`Cmd+Ctrl+D` is reserved by macOS for Look Up).
 
 ## Files
 
 | File | Purpose |
 |------|---------|
-| `dev.sh` | Core CLI (~4400 lines zsh), symlinked to `~/.local/bin/dev` |
+| `dev.sh` | Core CLI (~4700 lines zsh), symlinked to `~/.local/bin/dev` |
 | `mcp-server/index.js` | MCP server (35 tools for AI agents) |
 | `mcp-server/API.md` | Full API documentation |
 | `devtools.json` | System tool inventory |

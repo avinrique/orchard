@@ -464,10 +464,10 @@ def extract(path: str | Path, cfg, llm=None, pages: str | None = None,
         thin = len(text.strip()) < min_chars
         if engines and (mode == "force" or thin):
             if ocr_done >= budget:
-                if f"OCR budget ({budget} pages) reached" not in ex.notes:
-                    ex.notes.append(
-                        f"OCR budget ({budget} pages) reached — later scanned pages "
+                note = (f"OCR budget ({budget} pages) reached — later scanned pages "
                         "were skipped. Raise ocr_max_pages or pass a page range.")
+                if note not in ex.notes:
+                    ex.notes.append(note)
             else:
                 if progress:
                     progress(i - 1, len(wanted), f"OCR page {num}")

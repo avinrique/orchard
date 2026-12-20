@@ -32,8 +32,11 @@ FUNCNEST=10000
 DEV_CONFIG_DIR="$HOME/.dev-env"
 DEV_CONFIG="$DEV_CONFIG_DIR/config.json"
 # :A resolves symlinks + absolutizes, so the installed `dev` symlink
-# (~/.local/bin/dev -> ~/dev-setup/dev.sh) still finds devtools.json next to the real script.
+# (~/.local/bin/dev -> .../tools/dev/dev.sh) still finds devtools.json next to the real script.
 DEV_SCRIPT_DIR="${0:A:h}"
+# This script's own path, captured at top level: inside a function zsh's $0 is
+# the FUNCTION name, so `dev info`/`dev context` can't use $0 to re-invoke us.
+DEV_SELF="${0:A}"
 
 # Defaults (used if no config file exists)
 DEV_PROJECTS="${DEV_PROJECTS:-$HOME/projects}"
@@ -81,6 +84,8 @@ keymap = {"NAMES":"name","TYPES":"type","PORTS":"port","CONTAINERS":"container",
           "LOGS":"log","START_CMDS":"start_cmd","STOP_CMDS":"stop_cmd"}
 for field, key in keymap.items():
     vals = [str(s.get(key, "")) for s in svcs]
+    if key == "log":   # a path — "~/..." (as in config.example.json) must expand
+        vals = [expand(v) for v in vals]
     quoted = " ".join(shlex.quote(v) for v in vals)
     print(f'SVC_{field}=({quoted})')
 PYEOF
@@ -1310,6 +1315,10 @@ cli_port() {
             if [ -z "$port" ]; then
                 echo ""; echo "  ${RED}Usage:${NC} dev port check <port>"; echo ""; return
             fi
+            # lsof rejects a bad port spec, which used to read as "available"
+            if [[ "$port" != <1-65535> ]]; then
+                echo ""; echo "  ${RED}✗${NC} Port must be a number 1-65535 (got '${port}')"; echo ""; return 1
+            fi
             if _port_available "$port"; then
                 echo ""; echo "  ${GREEN}✓${NC} Port ${port} is available"; echo ""
             else
@@ -1349,6 +1358,9 @@ cli_port() {
             ;;
         free)
             local base="${2:-3000}"
+            if [[ "$base" != <1-65535> ]]; then
+                echo ""; echo "  ${RED}✗${NC} Port must be a number 1-65535 (got '${base}')"; echo ""; return 1
+            fi
             local next=$(_port_next_free "$base")
             echo ""; echo "  ${GREEN}✓${NC} Next free port from ${base}: ${BOLD}${next}${NC}"; echo ""
             ;;
@@ -2099,7 +2111,9 @@ menu_project_action() {
         3) # README
             clear
             if [ -n "$readme" ]; then
-                glow -p "$readme" 2>/dev/null || { cat "$readme" | head -60 | sed 's/^/  /'; }
+                # No glow (optional): the plain fallback has no pager, so wait for a
+                # key — otherwise the menu repaint below wipes it instantly.
+                glow -p "$readme" 2>/dev/null || { cat "$readme" | head -60 | sed 's/^/  /'; echo ""; echo "  ${DIM}Press any key...${NC}"; read -rsk1; }
             else
                 echo ""
                 echo "  ${RED}No README found in ${name}${NC}"
@@ -2318,7 +2332,7 @@ show_info() {
     # JSON snapshot, and the MCP dev_info tool consumes it). The TUI menu passes
     # "tui" and gets the pretty, paginated panel below instead.
     if [ "$1" != "tui" ]; then
-        python3 - "$0" <<'PYEOF'
+        python3 - "$DEV_SELF" <<'PYEOF'
 import json, subprocess, re, sys, shlex
 
 DEV = shlex.quote(sys.argv[1])   # this script's own path — `dev` may not be on PATH
@@ -2525,10 +2539,6 @@ cli_help() {
     echo "  ${GREEN}dev serve [port]${NC}            Instant HTTP server (default :8080)"
     echo "  ${GREEN}dev clean${NC}                   Preview disk cleanup (stale node_modules, caches)"
     echo "  ${GREEN}dev clean -f${NC}                Actually clean (docker prune, rm stale, purge caches)"
-    if [ -d "${DEV_ROOMCAM_DIR:-$DEV_PROJECTS/room-cam}" ]; then
-        echo ""
-        echo "  ${BOLD}Other${NC}"
-    fi
     echo ""
     echo "  ${DIM}Tip: just run ${NC}${GREEN}dev${NC}${DIM} — everything is in the menu.${NC}"
     echo ""
@@ -2667,8 +2677,14 @@ menu_inventory() {
     _menu_loading "📦 Inventory"
     local file="$DEV_DEVTOOLS"
     if [ ! -f "$file" ]; then
+        # devtools.json is generated per machine (gitignored), so a fresh
+        # install has none. Say how to build it and go back — a bare `return`
+        # here unwound the whole menu stack and quit the TUI.
         _spin_stop
         echo "  ${RED}devtools.json not found${NC}"
+        echo "  ${DIM}Build it with: dev tools --refresh${NC}"
+        echo ""; echo "  ${DIM}Press any key...${NC}"; read -rsk1
+        menu_main
         return
     fi
 
@@ -2891,9 +2907,12 @@ cli_system() {
         tput civis
         trap 'tput cnorm; printf "\r\033[K"; echo ""; _live_running=0' INT TERM
         while [ "$_live_running" -eq 1 ]; do
+            # Sample first, repaint after: sampling takes ~1s (two `top` samples)
+            # and clearing before it left the screen blank half of every cycle.
+            local _snap="$(_system_snapshot)"
             tput cup 0 0
             tput ed
-            _system_snapshot
+            print -r -- "$_snap"
             echo ""
             echo "  ${DIM}Refreshing live — press Ctrl+C to exit${NC}"
             # _system_snapshot itself spends ~1s sampling top; sleep 1 keeps the
@@ -2901,8 +2920,11 @@ cli_system() {
             sleep 1
         done
         tput cnorm
-        # Restore the global cleanup trap our Ctrl+C handler replaced
-        trap _cleanup INT TERM
+        # Restore the global handlers our Ctrl+C handler replaced. They must be
+        # the fatal ones from the top of the file (EXIT still runs _cleanup) —
+        # `trap _cleanup INT TERM` left Ctrl+C dead in the TUI after this screen.
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
     else
         _system_snapshot
         echo ""
@@ -2958,7 +2980,7 @@ cli_logs() {
         echo "  ${RED}Unknown service:${NC} $svc"
         echo "  ${DIM}Services: $(_svc_list)${NC}"
         echo ""
-        return
+        return 2
     fi
 
     local type="${SVC_TYPES[$idx]}"
@@ -3113,13 +3135,13 @@ cli_open() {
         return
     fi
     local dir; dir=$(_find_project "$query"); local rc=$?
-    [ $rc -eq 2 ] && return   # ambiguous — _find_project already listed candidates
+    [ $rc -eq 2 ] && return 2   # ambiguous — _find_project already listed candidates
     if [ -z "$dir" ]; then
         echo ""
         echo "  ${RED}Project not found:${NC} $query"
         echo "  ${DIM}Try: dev open <partial-name>${NC}"
         echo ""
-        return
+        return 1
     fi
     _track_recent "$dir"
     echo "  ${GREEN}Opening $(basename "$dir")${NC}"
@@ -3184,12 +3206,12 @@ cli_run() {
         return
     fi
     local dir; dir=$(_find_project "$query"); local rc=$?
-    [ $rc -eq 2 ] && return   # ambiguous — _find_project already listed candidates
+    [ $rc -eq 2 ] && return 2   # ambiguous — _find_project already listed candidates
     if [ -z "$dir" ]; then
         echo ""
         echo "  ${RED}Project not found:${NC} $query"
         echo ""
-        return
+        return 1
     fi
     _track_recent "$dir"
     local cmd=$(_detect_run_cmd "$dir")
@@ -3373,6 +3395,9 @@ cli_disk() {
 #  in ~/.claude/projects transcripts (cache: ~/.claude/token-usage)
 # ───────────────────────────────────────────────
 _CCTOK="${commands[cctok]:-$HOME/.local/bin/cctok}"
+# not linked (only `./install.sh dev` was run, or dev was started as `orchard dev`):
+# use the copy that ships next to this script
+[ -x "$_CCTOK" ] || _CCTOK="$DEV_SCRIPT_DIR/../cctok/cctok"
 
 cli_tokens() {
     if [ ! -x "$_CCTOK" ]; then
@@ -3381,16 +3406,19 @@ cli_tokens() {
     fi
     local -a args
     case "$1" in
-        ""|all|tree)         args=(tree) ;;
+        ""|all)              args=(tree) ;;
+        tree)                args=(tree "${@:2}") ;;
         today|[0-9]*[mhdw])  args=(tree --since "$1") ;;
         list|flat)           args=(projects "${@:2}") ;;
         *)                   args=("$@") ;;
     esac
     echo ""
     # indent like the rest of dev; keep colors when dev itself is colored
-    if [ -n "$NC" ]; then FORCE_COLOR=1 "$_CCTOK" "${args[@]}" | sed 's/^/  /'
-    else "$_CCTOK" "${args[@]}" | sed 's/^/  /'; fi
+    local rc
+    if [ -n "$NC" ]; then FORCE_COLOR=1 "$_CCTOK" "${args[@]}" | sed 's/^/  /'; rc=${pipestatus[1]}
+    else "$_CCTOK" "${args[@]}" | sed 's/^/  /'; rc=${pipestatus[1]}; fi
     echo ""
+    return $rc
 }
 
 _tokens_page() {
@@ -3550,7 +3578,7 @@ cli_init() {
         echo ""
         echo "  ${RED}Directory already exists:${NC} $project_dir"
         echo ""
-        return
+        return 1
     fi
 
     echo ""
@@ -3627,7 +3655,7 @@ PYEOF
         *)
             echo "  ${RED}Unknown template:${NC} $template"
             echo "  ${DIM}Available: next, fastapi, express, flutter, python${NC}"
-            return
+            return 1
             ;;
     esac
     echo ""
@@ -3738,6 +3766,8 @@ cli_env() {
                 echo "  ${GREEN}Now using:${NC} $(python3 --version 2>/dev/null)"
             else
                 echo "  ${RED}Failed — is ${version} installed?${NC}  ${DIM}pyenv install ${version}${NC}"
+                echo ""
+                return 1
             fi
             echo ""
             ;;
@@ -3980,7 +4010,10 @@ cli_dirty() {
             dirty=$((dirty + 1))
             local mod=$(echo "$git_st" | grep -cE '^ ?[MADRCU]' 2>/dev/null)
             mod=${mod:-0}; mod=$(echo "$mod" | tr -d '[:space:]')
-            local unt=$(echo "$git_st" | grep -c '^\?\?' 2>/dev/null)
+            # '^??' — in a basic regex '?' is literal; the old '^\?\?' is "optional
+            # nothing" on macOS grep, matched every line, and reported the total
+            # number of changed files as the untracked count.
+            local unt=$(echo "$git_st" | grep -c '^??' 2>/dev/null)
             unt=${unt:-0}; unt=$(echo "$unt" | tr -d '[:space:]')
 
             printf "  ${RED}●${NC}  ${BOLD}%-22s${NC} ${DIM}${branch}${NC}" "$name"
@@ -4244,9 +4277,9 @@ cli_size() {
     if [ -n "$query" ]; then
         # Size of a specific project
         local dir; dir=$(_find_project "$query"); local rc=$?
-        [ $rc -eq 2 ] && return   # ambiguous — candidates already listed
+        [ $rc -eq 2 ] && return 2   # ambiguous — candidates already listed
         if [ -z "$dir" ]; then
-            echo ""; echo "  ${RED}Project not found:${NC} $query"; echo ""; return
+            echo ""; echo "  ${RED}Project not found:${NC} $query"; echo ""; return 1
         fi
         echo ""
         echo "  ${BOLD}${CYAN}$(basename "$dir")${NC}"
@@ -4340,7 +4373,7 @@ cli_context() {
     for i in {1..${#SVC_NAMES[@]}}; do
         [ -n "${SVC_PORTS[$i]}" ] && _svcmap+="${SVC_PORTS[$i]}:${SVC_NAMES[$i]},"
     done
-    python3 - "$DEV_PROJECTS" "$0" "$_svcmap" <<'PYEOF'
+    python3 - "$DEV_PROJECTS" "$DEV_SELF" "$_svcmap" <<'PYEOF'
 import subprocess, json, os, re, sys, shlex
 
 def run(cmd, timeout=30):

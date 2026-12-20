@@ -76,8 +76,9 @@ to `~/.config/memscope/keep`, one name per line.
 
 ## Leaks
 
-Every run appends a small snapshot (processes over 100 MB) to
-`~/.cache/memscope/history.jsonl`. `memscope growth` compares the same process
-(pid + start time) across snapshots and reports anything that grew by more than
-`--min` (default 200 MB). Leave `memscope watch` open for a while to build
-history quickly.
+Every dashboard, `relief`, `growth` and `watch` run appends a small snapshot
+(processes over 100 MB) to `~/.cache/memscope/history.jsonl`. `memscope growth`
+compares the same process (pid + start time) across the last 3 days of
+snapshots and reports anything that grew by more than `--min` (default 200 MB)
+and is now at least 1.5× the size it was first seen at. Leave `memscope watch`
+open for a while to build history quickly.

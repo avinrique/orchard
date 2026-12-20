@@ -406,6 +406,7 @@ def cmd_agents(prefix):
         for line in open(f, errors="replace"):
             try: j = json.loads(line)
             except ValueError: continue
+            if not isinstance(j, dict): continue
             m = j.get("message") if isinstance(j.get("message"), dict) else {}
             if j.get("type") == "assistant" and m.get("usage"): usage[m.get("id")] = m["usage"]
             elif j.get("type") == "user" and isinstance(m.get("content"), list):
@@ -511,7 +512,7 @@ def live_session(sid, tp):
     try: state = json.load(open(state_path))
     except Exception: state = {}
     def save():
-        tmp = f"{state_path}.{os.getpid()}.tmp"
+        tmp = state_path + ".tmp"
         json.dump(state, open(tmp, "w"), separators=(",", ":"))
         os.replace(tmp, state_path)
     for p in files:
@@ -675,6 +676,9 @@ def main():
             for f in os.listdir(LIVE) if os.path.isdir(LIVE) else []:  # ended sessions' live state
                 if time.time() - os.path.getmtime(os.path.join(LIVE, f)) > 3 * 86400:
                     os.remove(os.path.join(LIVE, f))
+            for f in os.listdir(DATA) if os.path.isdir(DATA) else []:  # temp files left by a run killed mid-write
+                if f.endswith(".tmp") and time.time() - os.path.getmtime(os.path.join(DATA, f)) > 3600:
+                    os.remove(os.path.join(DATA, f))
         finally:
             try: os.remove(os.path.join(DATA, "refresh.lock"))
             except OSError: pass

@@ -7,6 +7,15 @@
 
 ## Setup
 
+Install the server's dependencies once (`./install.sh mcp` from the orchard root does the same):
+
+```bash
+cd orchard/tools/dev/mcp-server
+npm install
+```
+
+The server drives the `dev.sh` it ships next to (`tools/dev/dev.sh`), so `dev` does not need to be on your `PATH`.
+
 ### Claude Code / Claude Desktop
 
 Add to your MCP config (`~/.claude.json` or Claude Desktop settings):
@@ -50,15 +59,15 @@ Get full dev environment context in ONE call — compact JSON with services stat
 Check on/off status of all managed services.
 
 - **Parameters:** none
-- **Returns:** JSON
+- **Returns:** text (for structured JSON, use `dev_context`)
 
-```json
-{
-  "docker": "on",
-  "ollama": "off",
-  "mongodb": "on",
-  "n8n": "off"
-}
+```
+Dev Services
+─────────────────────
+docker         ● on
+ollama         ● off
+mongodb        ● on
+n8n            ● off
 ```
 
 ---
@@ -96,7 +105,7 @@ View the last 50 lines of a service's log.
 - **Sources:**
   - docker: `~/Library/Containers/com.docker.docker/Data/log/host/Docker.log`
   - mongodb/n8n: `docker logs --tail 50 <container>`
-  - ollama: `/opt/homebrew/var/log/ollama.log`
+  - ollama: `~/.ollama/logs/server.log` (any service's `log` path from config; brew services: `/opt/homebrew/var/log/<name>.log`)
 
 ---
 
@@ -122,11 +131,12 @@ Smart port map. Auto-detects which project or service owns each listening port b
 ```
 
 **How project detection works:**
-1. Known ports are matched first (11434=Ollama, 27017=MongoDB, 5678=n8n)
-2. For other ports, `lsof` traces the PID's open files for paths containing `/projects/`
-3. Walks up the directory tree to find the nearest `.git` parent
-4. Falls back to the port registry (`~/.dev_ports.json`)
-5. Falls back to the process name
+1. Known ports are matched first — the `port` of each configured service (defaults: 11434=ollama, 27017=mongodb, 5678=n8n)
+2. For other ports, `lsof` reads the owning PID's working directory
+3. Walks up the directory tree to find the nearest `.git` parent (reported as `project`, with its `path`)
+4. Falls back to the process name
+
+The port registry (`~/.dev_ports.json`) is returned as-is under `registered`; it is not used to label active ports.
 
 ---
 
@@ -196,7 +206,7 @@ Remove a port registration.
 
 #### `dev_kill_port`
 
-Kill the process listening on a given TCP port (safer than killing an arbitrary PID). Refuses if nothing is listening on that port.
+Kill the process listening on a given TCP port (safer than killing an arbitrary PID). Refuses if nothing is listening on that port, and refuses a port published by Docker: its listener is the Docker backend, and killing that would stop every container.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -401,7 +411,7 @@ mongo-lspredictor   0.53%     228.5MiB / 7.653GiB   8.34MB / 23.9MB   56
 Full environment snapshot. Includes service status, Node/Python versions, global npm packages, and all pip packages.
 
 - **Parameters:** none
-- **Returns:** text
+- **Returns:** JSON
 - **Timeout:** 30s
 
 ---
@@ -616,15 +626,15 @@ All string parameters from MCP clients are shell-escaped using single-quote wrap
 const esc = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
 ```
 
-**Escaped parameters:** `name` (port register/unregister, project run, init), `dir` (port register), `version` (env switch), `pem_file` (ssh command).
+**Escaped parameters:** `service` (service, logs), `name` (port register/unregister, project run, init), `dir` (port register), `version` (env switch), `pem_file` (ssh command).
 
-**Enum-constrained parameters (safe by type):** `action`, `service`, `template`, `mode`.
+**Enum-constrained parameters (safe by type):** `action`, `template`, `mode`.
 
 **Numeric parameters (validated by zod):** `port`, `base`.
 
 ### Additional Protections
 
-- `dev_kill_port`: resolves the listening PID(s) for the given `port` and only kills PIDs >= 100 (protects system processes); TERM then KILL.
+- `dev_kill_port`: resolves the listening PID(s) for the given `port` and only kills PIDs >= 100 (protects system processes); never kills `com.docker.backend`; TERM then KILL.
 - `cloud_ssh_command`: Validates `pem_file` has no `/`, `;`, `` ` ``, `$`, `|`, `&`. Validates the resolved path stays inside your cloud directory
 - `dev_project_run`: Run commands from `.devrun` files are validated against a blocklist before execution (rejects `eval`, `exec`, `;`, `&&`, `rm -rf`, `curl|sh`, `wget|sh`, subshell syntax)
 
@@ -641,13 +651,13 @@ const esc = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
 
 ## Error Handling
 
-All tools return a text response even on failure. The `run()` helper catches exceptions and returns either stdout or the error message. Tools that depend on a service being running (e.g., `dev_ollama_models`, `dev_docker_stats`) check status first and return an actionable error.
+All tools return a text response even on failure. The `run()` helper catches exceptions and returns stdout, else stderr, else `command failed`. Read-only tools and `dev_project_run` are force-killed (SIGKILL) when they outlive their timeout, so one stuck command cannot hang the server; a project started by `dev_project_run` keeps running in the background after that. Mutating tools (`dev_service`, `dev_port_register`/`unregister`, `dev_project_run`, `dev_update_all`, `dev_init`, `dev_env_switch`, `dev_backup`, `dev_deploy`) also set `isError` when the underlying `dev` command exits non-zero or times out. Tools that depend on a service being running (e.g., `dev_ollama_models`, `dev_docker_stats`) check status first and return an actionable error.
 
 ## Data Files
 
 | File | Purpose | Format |
 |------|---------|--------|
-| `~/dev-setup/devtools.json` | Tool inventory | JSON |
+| `tools/dev/devtools.json` (or `devtools_path` in `~/.dev-env/config.json`) | Tool inventory — generated by `dev tools --refresh` | JSON |
 | `~/.dev_ports.json` | Port registry | JSON |
 | `~/.dev-env/recent` | Recently accessed projects | text (one path per line) |
 | `~/.dev-env/backups/` | Environment snapshots | JSON |

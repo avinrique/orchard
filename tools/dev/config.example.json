@@ -2,7 +2,7 @@
   "projects_dir": "~/projects",
   "tools_dir": "~/tools",
   "cloud_dir": "~/cloud",
-  "devtools_path": "~/dev-setup/devtools.json",
+  "devtools_path": "~/orchard/tools/dev/devtools.json",
   "services": [
     {
       "name": "docker",

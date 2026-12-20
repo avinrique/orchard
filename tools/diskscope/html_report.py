@@ -36,7 +36,8 @@ def build_data(scan: dict, dupes=None) -> dict:
     items = [ds.Item.from_json(a) for a in scan["items"]]
     groups = ds.group_items(items)
     reclaim = sum(g["size"] for g in groups)
-    auto = sum(g["size"] for g in groups if g["cat"] not in ds.NO_AUTO_DELETE)
+    # Same figure `diskscope junk` prints: what `clean` would really take.
+    auto = sum(i.size for i in ds.select(scan, ignores=ds.load_ignores()))
 
     # Same collapse the terminal view uses, so the two always agree.
     dirs, seen, drilled = [], [], {}
@@ -88,9 +89,12 @@ def build_data(scan: dict, dupes=None) -> dict:
 
 
 def _page(data_js: str, app: bool) -> str:
+    # The data goes in last, so a folder called __APP__ is not taken for the
+    # placeholder, and with every "<" escaped: a path containing "</script>"
+    # would otherwise end the script block and run as markup.
     return (TEMPLATE
-            .replace("__DATA__", data_js)
-            .replace("__APP__", "true" if app else "false"))
+            .replace("__APP__", "true" if app else "false")
+            .replace("__DATA__", data_js.replace("<", "\\u003c")))
 
 
 def shell_html() -> str:
@@ -477,6 +481,8 @@ const fmt = n => {
   return (i===0 ? Math.round(n) : n < 10 ? n.toFixed(1) : Math.round(n)) + " " + u[i];
 };
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+// Single quotes: inside double quotes the shell still expands $x, $(…) and `…`.
+const shq = s => "'" + String(s).replace(/'/g, "'\\''") + "'";
 const $ = id => document.getElementById(id);
 const base = p => p.replace(/\/+$/,"").split("/").pop() || p;
 const tilde = p => (D && D.home && p.startsWith(D.home)) ? "~" + p.slice(D.home.length) : p;
@@ -861,7 +867,7 @@ function tally() {
   const rm = kind === "file" ? "rm -f " : "rm -rf ";
   box.textContent = "# frees ~" + fmt(total) +
     (restores.length ? " · restore with: " + restores.join("; ") : "") + "\n" +
-    items.map(i => rm + JSON.stringify(i.raw)).join("\n");
+    items.map(i => rm + shq(i.raw)).join("\n");
 }
 $("act").onclick = async () => {
   const {kind, items} = activeSel();

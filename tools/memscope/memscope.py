@@ -90,12 +90,19 @@ def clip(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
-def run(cmd, timeout=8) -> str:
+def run(cmd, timeout=8, check=False):
+    """stdout of cmd, "" if it couldn't run (None if `check` and it failed)."""
     try:
-        return subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=timeout).stdout
+        # LC_ALL: ps and sysctl print decimals the user's way ("0,0" %cpu,
+        # "2048,00M" swap in a German locale) and ps mangles non-ASCII names
+        # without a UTF-8 locale. errors="replace": one process with a
+        # non-UTF-8 byte in its argv must not make all of `ps` undecodable.
+        r = subprocess.run(cmd, capture_output=True, encoding="utf-8",
+                           errors="replace", timeout=timeout,
+                           env=dict(os.environ, LC_ALL="en_US.UTF-8"))
+        return None if check and r.returncode else r.stdout
     except Exception:
-        return ""
+        return None if check else ""
 
 
 def sysctl(name: str) -> str:
@@ -362,10 +369,12 @@ AGENTS = {"claude": "Claude Code", "codex": "Codex", "opencode": "opencode",
           "goose": "Goose", "qwen": "Qwen Code", "crush": "Crush"}
 
 VM_RE = re.compile(r"(Virtualization\.VirtualMachine|com\.docker\.|qemu-system|"
-                   r"limactl|colima|vfkit|krunkit|OrbStack|UTM|Parallels|"
+                   r"limactl|colima|vfkit|krunkit|OrbStack|/UTM\.app/|Parallels|"
                    r"VirtualBox)", re.I)
+# (?!/): the program or its .app, not a folder that happens to be called
+# lms/ or jan/ somewhere above an unrelated binary.
 AI_RE = re.compile(r"(^|/)(ollama|llama-server|llama-cli|lms|LM Studio|"
-                   r"mlx_lm|whisper-server|koboldcpp|localai|jan)\b", re.I)
+                   r"mlx_lm|whisper-server|koboldcpp|localai|jan)\b(?!/)", re.I)
 
 # process basename -> (display, brew formula or None)
 DB_PROCS = {
@@ -470,7 +479,8 @@ def classify(procs: dict[int, Proc]):
     vm_owner = "Virtual machine"
     names = " ".join(p.path for p in procs.values())
     for owner in ("Docker", "OrbStack", "colima", "UTM", "Parallels", "lima"):
-        if owner.lower() in names.lower():
+        # bare "utm" is also in TextInputMenuAgent and InputMethodKit
+        if ("/utm.app/" if owner == "UTM" else owner.lower()) in names.lower():
             vm_owner = {"Docker": "Docker Desktop", "colima": "Colima",
                         "lima": "Lima"}.get(owner, owner)
             break
@@ -613,8 +623,11 @@ def has_dev() -> bool:
     return shutil.which("dev") is not None
 
 
-def ollama_loaded() -> list[tuple[str, int]]:
-    out = run(["ollama", "ps"], timeout=4)
+def ollama_loaded() -> list[tuple[str, int]] | None:
+    """Models in RAM, or None when `ollama ps` couldn't be asked."""
+    out = run(["ollama", "ps"], timeout=4, check=True)
+    if out is None:
+        return None
     models = []
     for line in out.splitlines()[1:]:
         f = line.split()
@@ -627,11 +640,14 @@ def ollama_loaded() -> list[tuple[str, int]]:
     return models
 
 
-def docker_containers() -> list[tuple[str, int]]:
+def docker_containers() -> list[tuple[str, int]] | None:
+    """Running containers, or None when docker couldn't be asked."""
     if not shutil.which("docker"):
-        return []
+        return None
     out = run(["docker", "stats", "--no-stream", "--format",
-               "{{.Name}}\t{{.MemUsage}}"], timeout=8)
+               "{{.Name}}\t{{.MemUsage}}"], timeout=8, check=True)
+    if out is None:
+        return None
     rows = []
     for line in out.splitlines():
         name, _, usage = line.partition("\t")
@@ -671,7 +687,9 @@ def build_tips(groups: list[Group], procs, sm: SysMem, deep=True) -> list[Tip]:
             why = "the VM keeps its RAM reserved even when containers are idle"
             if deep and g.label == "Docker Desktop":
                 cs = docker_containers()
-                if not cs:
+                if cs is None:
+                    pass    # daemon didn't answer — that isn't "no containers"
+                elif not cs:
                     why = "no containers running — this RAM is doing nothing"
                 else:
                     why = (f"{len(cs)} running: " + ", ".join(
@@ -685,16 +703,18 @@ def build_tips(groups: list[Group], procs, sm: SysMem, deep=True) -> list[Tip]:
             elif g.label == "Colima":
                 cmd, action = "colima stop", ("shell", "colima stop")
             else:
-                cmd, action = f"quit {g.label}", ()
+                app = g.main.app_name
+                cmd, action = f"osascript -e 'quit app \"{app}\"'" if app else "", ()
             tips.append(Tip(k, g.label, mem, why, cmd, action, "stop"))
 
         elif k == "ai" and mem >= 50 * MB:
-            loaded = ollama_loaded() if (deep and g.label == "Ollama") else []
+            loaded = ollama_loaded() if (deep and g.label == "Ollama") else None
             if loaded:
                 names = ", ".join(n for n, _ in loaded)
                 why = f"model loaded in RAM: {names}"
             else:
-                why = "server idling — no model loaded" if g.label == "Ollama" \
+                # None = `ollama ps` didn't answer, which isn't "no model"
+                why = "server idling — no model loaded" if loaded is not None \
                     else "local model server"
             if g.label == "Ollama":
                 cmd = "dev stop ollama" if dev else "pkill -x ollama"
@@ -702,9 +722,12 @@ def build_tips(groups: list[Group], procs, sm: SysMem, deep=True) -> list[Tip]:
                 if loaded:
                     cmd = " && ".join(f"ollama stop {n}" for n, _ in loaded) \
                         + f"   (or {cmd})"
+            elif g.main.bundle:
+                cmd = f"osascript -e 'quit app \"{g.main.app_name}\"'"
+                action = ("quit", g.main.bundle)
             else:
-                cmd, action = f"quit {g.label}", ("quit", g.main.bundle) \
-                    if g.main.bundle else ("kill", pids_of(g))
+                cmd = f"kill {' '.join(map(str, pids_of(g)))}"
+                action = ("kill", pids_of(g))
             tips.append(Tip(k, g.label, mem, why, cmd, action, "stop"))
 
         elif k == "db" and mem >= 30 * MB:
@@ -782,12 +805,19 @@ def build_tips(groups: list[Group], procs, sm: SysMem, deep=True) -> list[Tip]:
                             "", (), "leave"))
 
     if lsp_groups:
-        orphan_lsp = [g for g in lsp_groups if g.main.ppid == 1]
-        for g in orphan_lsp:
-            tips.append(Tip("lsp", g.label, g.mem,
-                            "orphaned — the editor that started it is gone",
-                            f"kill {g.main.pid}", ("kill", pids_of(g)), "kill"))
-        live = [p for g in lsp_groups if g not in orphan_lsp for p in g.procs]
+        # Servers of the same name share one group, so judge each process: only
+        # the ones reparented to launchd lost their editor, not their siblings.
+        gone: set[int] = set()
+        for g in lsp_groups:
+            for p in g.procs:
+                if p.ppid != 1:
+                    continue
+                tree = {p.pid} | (set(descendants(p.pid, procs)) & set(pids_of(g)))
+                gone |= tree
+                tips.append(Tip("lsp", g.label, sum(procs[i].mem for i in tree),
+                                "orphaned — the editor that started it is gone",
+                                f"kill {p.pid}", ("kill", [p.pid]), "kill"))
+        live = [p for g in lsp_groups for p in g.procs if p.pid not in gone]
         total = sum(p.mem for p in live)
         if total >= 300 * MB:
             counts: dict[str, int] = {}
@@ -815,9 +845,11 @@ def build_tips(groups: list[Group], procs, sm: SysMem, deep=True) -> list[Tip]:
                             "memscope top --kind agent", (), "review"))
 
     for leak in growth_suspects(procs):
+        # no `kill` for what isn't yours to kill (WindowServer and friends)
         tips.append(Tip("leak", leak["label"], leak["mem"],
                         f"grew +{human(leak['grew'])} in {ago(leak['span'])} "
-                        "— likely a leak, restart it", f"kill {leak['pid']}",
+                        "— likely a leak, restart it",
+                        f"kill {leak['pid']}" if procs[leak["pid"]].mine else "",
                         (), "review"))
 
     order = {"stop": 0, "kill": 1, "quit": 2, "review": 3, "leave": 4}
@@ -851,7 +883,7 @@ def record(procs, sm: SysMem):
         with open(HISTORY_FILE, "a") as f:
             f.write(json.dumps(snap) + "\n")
         if os.path.getsize(HISTORY_FILE) > 4 * MB:
-            with open(HISTORY_FILE) as f:
+            with open(HISTORY_FILE, errors="replace") as f:
                 lines = f.readlines()[-1500:]
             with open(HISTORY_FILE, "w") as f:
                 f.writelines(lines)
@@ -863,14 +895,18 @@ def load_history(max_age=3 * 86400) -> list[dict]:
     out = []
     cutoff = time.time() - max_age
     try:
-        with open(HISTORY_FILE) as f:
+        with open(HISTORY_FILE, errors="replace") as f:
             for line in f:
+                # A damaged line (bad bytes, valid JSON of the wrong shape)
+                # is skipped — it must not crash every run from then on.
                 try:
                     s = json.loads(line)
-                except ValueError:
+                    s["p"] = [(int(pid), int(start), int(mem), str(label))
+                              for pid, start, mem, label in s["p"]]
+                    if s["t"] >= cutoff:
+                        out.append(s)
+                except (ValueError, TypeError, KeyError):
                     continue
-                if s.get("t", 0) >= cutoff:
-                    out.append(s)
     except OSError:
         pass
     return out
@@ -888,10 +924,13 @@ def growth_suspects(procs, min_grow=300 * MB, min_span=20 * 60) -> list[dict]:
     out = []
     for p in procs.values():
         start = now - p.etime
-        hit = first.get((p.pid, start // 30)) or first.get((p.pid, start // 30 - 1))
-        if not hit:
+        # `start` wobbles by a few seconds between runs, so the first sighting
+        # may sit in the bucket on either side — take the earliest of them.
+        hits = [first[k] for k in ((p.pid, start // 30 + d) for d in (0, -1, 1))
+                if k in first]
+        if not hits:
             continue
-        t0, m0, label = hit
+        t0, m0, label = min(hits)
         span = now - t0
         if span >= min_span and p.mem - m0 >= min_grow and p.mem >= 1.5 * m0:
             out.append({"pid": p.pid, "label": p.label or label, "mem": p.mem,
@@ -964,7 +1003,9 @@ def print_apps(groups: list[Group], n=10, title="BIGGEST"):
 def print_tips(tips: list[Tip], limit=None, show_leave=False):
     shown = [t for t in tips if show_leave or t.tier != "leave"]
     actionable = sum(t.mem for t in shown if t.tier in ("stop", "kill") and not t.protected)
-    optional = sum(t.mem for t in shown if t.tier in ("quit", "review") and not t.protected)
+    # a leaking process is already counted in the row of the app it belongs to
+    optional = sum(t.mem for t in shown if t.tier in ("quit", "review")
+                   and not t.protected and t.kind != "leak")
     print()
     print(f"  {C['b']}RELIEF{C['r']}  {C['grn']}{C['b']}{human(actionable)}{C['r']} "
           f"safe to free {C['gry']}·{C['r']} {C['yel']}{human(optional)}{C['r']} "
@@ -1082,10 +1123,14 @@ def cmd_top(args):
         what = p.detail if p.kind in ("devserver", "orphan", "script", "agent") \
             else (p.label or p.name)
         if p.label and what != p.label and p.kind not in ("agent",):
-            what = f"{p.label}  {C['gry']}{what}{C['r']}"
+            # clip the text, not the colour codes: losing the reset bleeds grey
+            what = (f"{p.label}  {C['gry']}"
+                    f"{clip(what, max(10, 88 - len(p.label)))}{C['r']}")
+        else:
+            what = clip(what, 90)
         port = f" {C['cya']}:{','.join(map(str, p.ports[:2]))}{C['r']}" if p.ports else ""
         print(f"  {p.pid:>6}  {human(p.mem):>8}  {p.cpu:>5.1f}  {ago(p.etime):>4}  "
-              f"{tc}{p.kind:<10}{C['r']} {clip(what, 90)}{port}")
+              f"{tc}{p.kind:<10}{C['r']} {what}{port}")
     print(f"\n  {C['gry']}{human(sm.used)} used · {human(sm.swap_used)} swap · "
           f"kinds: {', '.join(KINDS)}{C['r']}\n")
     return 0
@@ -1127,7 +1172,8 @@ def cmd_watch(args):
         while True:
             sm, procs, groups, tips = snapshot(deep=False, ports=False)
             record(procs, sm)
-            sys.stdout.write("\033[H\033[2J")
+            if sys.stdout.isatty():     # no clear-screen codes into a pipe or file
+                sys.stdout.write("\033[H\033[2J")
             print_header(sm)
             print_apps(groups, 10)
             print(f"\n  {C['gry']}refreshing every {args.interval}s · ctrl-c to stop"
@@ -1139,15 +1185,19 @@ def cmd_watch(args):
         return 0
 
 
-def _alive(pid: int) -> bool:
+def _same(p: Proc, seen: float) -> bool:
+    """Is that pid still the process we listed at `seen`? Pids get reused, and
+    the confirmation prompt can sit there for a long time."""
+    f = run(["ps", "-o", "etime=,comm=", "-p", str(p.pid)]).split(None, 1)
     try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
+        return (len(f) == 2 and f[1].strip() == p.path
+                and abs(time.time() - _secs(f[0]) - (seen - p.etime)) < 5)
+    except ValueError:
         return False
 
 
 def cmd_free(args):
+    seen = time.time()
     sm, procs, groups, tips = snapshot()
     tiers = {"stop", "kill"}
     if args.quit:
@@ -1198,28 +1248,36 @@ def cmd_free(args):
             return 1
 
     before = sm.used + sm.swap_used
-    stubborn = []
+    stubborn, waiting = [], []
+    tty = sys.stdout.isatty()
     for t in picks:
         kind, arg = t.action
-        sys.stdout.write(f"  {C['gry']}closing {t.title}…{C['r']}\r")
-        sys.stdout.flush()
-        if kind == "shell":
-            subprocess.run(arg, shell=True, capture_output=True, timeout=60)
-        elif kind == "quit":
-            subprocess.run(["osascript", "-e", f'tell application "{arg}" to quit'],
-                           capture_output=True, timeout=30)
-        elif kind == "kill":
+        if tty:
+            sys.stdout.write(f"  {C['gry']}closing {t.title}…{C['r']}\r")
+            sys.stdout.flush()
+        try:
+            if kind == "shell":
+                subprocess.run(arg, shell=True, capture_output=True, timeout=60)
+            elif kind == "quit":
+                subprocess.run(["osascript", "-e", f'tell application "{arg}" to quit'],
+                               capture_output=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            waiting.append(t.title)     # e.g. the app is asking to save first
+        if kind == "kill":
             targets = []
             for pid in arg:
                 targets += descendants(pid, procs) + [pid]
             for pid in targets:
+                if not _same(procs[pid], seen):
+                    continue            # exited meanwhile; the pid may be reused
                 try:
                     os.kill(pid, signal.SIGTERM)
                 except OSError:
                     pass
             time.sleep(1.5)
-            stubborn += [p for p in arg if _alive(p)]
-        sys.stdout.write("\033[K")
+            stubborn += [p for p in arg if _same(procs[p], seen)]
+        if tty:
+            sys.stdout.write("\033[K")
     time.sleep(2)
     after = read_sysmem()
     freed = before - (after.used + after.swap_used)
@@ -1230,6 +1288,9 @@ def cmd_free(args):
     if stubborn:
         print(f"  {C['yel']}still running: {' '.join(map(str, stubborn))} — "
               f"`kill -9 <pid>` if you're sure{C['r']}")
+    if waiting:
+        print(f"  {C['yel']}no answer yet from: {', '.join(waiting)} — "
+              f"it may be waiting on you (a save dialog?){C['r']}")
     print(f"  {C['gry']}swap shrinks slowly on its own; a restart clears it fully{C['r']}\n")
     return 0
 
@@ -1289,6 +1350,10 @@ def main(argv=None):
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        rc = main()
+        sys.stdout.flush()      # hit a closed pipe (`| head`) here, not at exit
+        sys.exit(rc)
     except BrokenPipeError:
-        pass
+        # Python flushes stdout once more on exit; give it somewhere to go, or
+        # it prints "Exception ignored … BrokenPipeError" and exits 120.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
